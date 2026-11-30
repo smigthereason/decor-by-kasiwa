@@ -79,7 +79,7 @@ export default function CartPage() {
       </div>
 
       {/* TWO-COLUMN GRID */}
-      <div className="grid flex-1 items-stretch lg:grid-cols-[1.3fr_0.7fr]">
+      <div className="grid flex-1 items-stretch lg:grid-cols-[minmax(0,1.3fr)_minmax(0,0.7fr)]">
 
         {/* LEFT COLUMN: CART ITEMS */}
         <div className="flex flex-col border-b hairline lg:border-b-0 lg:border-r">

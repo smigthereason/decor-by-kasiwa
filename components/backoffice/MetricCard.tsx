@@ -53,7 +53,7 @@ export default function MetricCard({
   icon: LucideIcon;
 }) {
   return (
-    <article className="flex flex-col border-b hairline bg-[var(--paper)] p-4 sm:p-6 lg:p-7">
+    <article className="dbk-metric flex flex-col border-b hairline bg-[var(--paper)] p-4 sm:p-6 lg:p-7">
       <div className="flex items-start justify-between">
         <span className="text-[10px] tracking-[0.08em] text-[var(--muted)]">
           {index}
@@ -64,7 +64,7 @@ export default function MetricCard({
       <p className="mt-4 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">
         {label}
       </p>
-      <p className="mt-2 text-2xl font-medium tracking-[-0.04em] sm:text-3xl">
+      <p className="dbk-metric-value mt-2 font-medium tracking-[-0.04em]">
         {value}
       </p>
       <p className="mt-3 text-xs leading-relaxed text-[var(--muted)]">

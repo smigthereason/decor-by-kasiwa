@@ -322,7 +322,7 @@ export default function AdminCustomerDetailPage() {
       {/* CUSTOMER CONTENT                                                 */}
       {/* ================================================================ */}
 
-      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[0.85fr_1.5fr] lg:p-8">
+      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.5fr)] lg:p-8">
         {/* ============================================================= */}
         {/* LEFT COLUMN                                                  */}
         {/* ============================================================= */}

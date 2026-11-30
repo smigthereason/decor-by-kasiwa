@@ -654,7 +654,7 @@ export default function PointOfSalePage() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-73px)] min-h-0 w-full flex-col overflow-hidden bg-[var(--paper-2)] text-[var(--ink)] font-sans antialiased lg:h-full">
+    <div className="dbk-pos-viewport flex min-w-0 w-full flex-col overflow-hidden bg-[var(--paper-2)] text-[var(--ink)] font-sans antialiased">
       {/* POS Top Command Bar */}
       <header className="z-20 flex min-h-16 shrink-0 flex-wrap items-center justify-between gap-2 border-b hairline bg-[var(--paper)] px-3 py-2.5 sm:px-6 lg:h-16 lg:flex-nowrap lg:px-8 lg:py-0">
         <div className="flex items-center gap-3">
@@ -672,8 +672,8 @@ export default function PointOfSalePage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="relative min-w-44 flex-1 sm:flex-none sm:min-w-48">
+        <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
+          <div className="relative min-w-0 flex-[1_1_140px] sm:flex-none sm:w-48">
             <select
               value={saleStoreId}
               disabled={storeLocked}
@@ -707,7 +707,7 @@ export default function PointOfSalePage() {
           <button
             type="button"
             onClick={() => setSalePanelExpanded(true)}
-            className="inline-flex h-10 max-w-[58vw] items-center gap-2 rounded-full bg-[var(--brand-green)] px-3 text-[11px] font-semibold text-soft-cream shadow-sm transition-transform active:scale-95 sm:max-w-none sm:px-4 sm:text-xs lg:hidden"
+            className="inline-flex h-10 max-w-full items-center gap-2 rounded-full bg-[var(--brand-green)] px-3 text-[11px] font-semibold text-soft-cream shadow-sm transition-transform active:scale-95 sm:max-w-none sm:px-4 sm:text-xs lg:hidden"
             aria-label="Open current sale"
           >
             <ShoppingCart size={15} className="shrink-0" />
@@ -937,7 +937,7 @@ export default function PointOfSalePage() {
             </div>
           </div>
 
-          <div className={salePanelExpanded ? "flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[1.15fr_0.85fr] lg:grid-rows-1" : "flex min-h-0 flex-1 flex-col"}>
+          <div className={salePanelExpanded ? "flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] lg:grid-rows-1" : "flex min-h-0 flex-1 flex-col"}>
           {/* Cart Item Stream */}
           <div className={`overflow-y-auto p-4 sm:p-6 space-y-2.5 [scrollbar-width:thin] ${salePanelExpanded ? "min-h-[96px] max-h-[28dvh] shrink-0 border-b hairline lg:min-h-0 lg:max-h-none lg:flex-1 lg:border-r" : "min-h-[110px] max-h-[30%] shrink-0"}`}>
             {cart.length === 0 ? (
@@ -1307,9 +1307,9 @@ export default function PointOfSalePage() {
                   <div className="flex justify-between"><span>Delivery payable · {deliveryLocation || "Destination"}</span><span>{formatMoney(deliveryPayable)}</span></div>
                 </div>
               )}
-              <div className="flex items-baseline justify-between border-t hairline pt-3">
+              <div className="dbk-metric flex flex-wrap items-baseline justify-between gap-2 border-t hairline pt-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">Total to collect</span>
-                <span className="text-xl font-extrabold tracking-tight tabular-nums text-[var(--brand-green)]">
+                <span className="dbk-metric-value font-extrabold tracking-tight text-[var(--brand-green)]">
                   {formatMoney(total)}
                 </span>
               </div>
@@ -1365,7 +1365,7 @@ export default function PointOfSalePage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="pos-sale-complete-title"
-            className="w-full max-w-md rounded-3xl border hairline bg-[var(--paper)] p-6 text-center shadow-2xl sm:p-8"
+            className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl border hairline bg-[var(--paper)] p-6 text-center shadow-2xl sm:p-8"
           >
             <div className="mx-auto grid size-14 place-items-center rounded-full bg-[var(--brand-green)]/10 text-[var(--brand-green)]">
               <CheckCircle2 size={30} strokeWidth={2.2} />

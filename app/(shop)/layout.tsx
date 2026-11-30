@@ -21,12 +21,12 @@ export default async function ShopLayout({
   ]);
 
   return (
-    <div className="flex min-h-screen flex-col pb-[76px] lg:pb-0">
+    <div className="dbk-shop flex min-h-screen min-w-0 flex-col pb-[76px] lg:pb-0">
       <GoogleAnalytics />
       <RecentViewSync />
       <SiteHeader navigation={navigation} shopLookPreview={featuredShopLook ? { title: featuredShopLook.title, slug: featuredShopLook.slug, imageUrl: featuredShopLook.heroImageUrl } : undefined} />
 
-      <main className="flex-1">
+      <main className="min-w-0 flex-1">
         {children}
       </main>
 

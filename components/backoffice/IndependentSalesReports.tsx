@@ -113,7 +113,7 @@ function ReportPanel({ kind, title, description, initial, storeId }: {
         <div><h3 className="text-base font-semibold">{title}</h3><p className="mt-1 text-xs text-[var(--muted)]">{description}</p></div>
         <ExportButtons title={`${title} – ${current?.start?.slice(0, 10) || "report"} to ${current?.end?.slice(0, 10) || "report"}`} columns={columns} rows={rows} disabled={!current || loading}/>
       </header>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end">
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] 2xl:items-end">
         <label className="grid min-w-0 gap-1 text-xs font-medium">From<input aria-label={`${title} from`} type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="min-h-10 min-w-0 max-w-full w-full rounded-lg border hairline bg-white px-3 text-base sm:text-xs"/></label>
         <label className="grid min-w-0 gap-1 text-xs font-medium">To<input aria-label={`${title} to`} type="date" value={to} onChange={(event) => setTo(event.target.value)} className="min-h-10 min-w-0 max-w-full w-full rounded-lg border hairline bg-white px-3 text-base sm:text-xs"/></label>
         <button type="button" disabled={loading} onClick={() => void apply()} className="min-h-10 rounded-full bg-[var(--brand-green)] px-4 text-xs font-semibold text-white disabled:opacity-50">{loading ? "Loading…" : "Apply dates"}</button>

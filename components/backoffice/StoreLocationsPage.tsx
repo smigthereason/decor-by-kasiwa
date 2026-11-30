@@ -58,7 +58,7 @@ export default function StoreLocationsPage() {
   }
 
   return <div className="min-h-full bg-[var(--paper-2)] p-4 sm:p-6 lg:p-8">
-    <div className="mx-auto grid max-w-[1400px] gap-5 xl:grid-cols-[0.85fr_1.15fr]">
+    <div className="mx-auto grid max-w-[1400px] gap-5 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
       <section className="rounded-2xl border hairline bg-white p-5">
         <div className="flex items-center justify-between gap-3"><div><p className="kicker text-[var(--muted)]">Branches</p><h1 className="mt-2 text-2xl font-semibold">Stores / Locations</h1></div><button onClick={() => choose(null)} className="inline-flex min-h-10 items-center gap-2 rounded-full bg-[var(--brand-green)] px-4 text-xs font-semibold !text-soft-cream"><Plus size={14}/>Add store</button></div>
         <p className="mt-3 text-xs leading-5 text-[var(--muted)]">Create the client&apos;s own locations here. Mark each one as Main or Branch. Multiple Main locations are allowed; names are never hard-coded.</p>

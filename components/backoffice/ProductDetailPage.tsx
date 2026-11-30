@@ -166,7 +166,7 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
           <p className="mt-4 max-w-2xl text-xs leading-5 text-[var(--muted)]">Sales Staff can maintain customer-facing product content. Prices, costs and stock quantities are manager-only and are not shown on this screen.</p>
           {message && <p className="mt-4 text-xs text-[var(--muted)]">{message}</p>}
         </div>
-        <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[0.8fr_1.4fr] lg:p-8">
+        <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.4fr)] lg:p-8">
           <section className="rounded-xl border hairline bg-[var(--paper)] p-5">
             <p className="kicker text-[var(--muted)]">Product image</p>
             <div className="mt-4 aspect-[4/3] overflow-hidden rounded-lg border hairline bg-[var(--paper-2)] bg-cover bg-center" style={displayedImage ? { backgroundImage: `url("${displayedImage}")` } : undefined}>{!displayedImage && <div className="grid h-full place-items-center"><Boxes size={32} className="text-[var(--muted)]"/></div>}</div>
@@ -232,7 +232,7 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
       </div>
 
       {mode === "store" && session?.user?.role === "STORE" && <ProductImageManager productId={liveProductId} onRemoved={() => void refresh()} />}
-      <div className="grid grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-[0.85fr_1.5fr] lg:p-8">
+      <div className="grid grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.5fr)] lg:p-8">
         <div className="space-y-4">
           <div className="rounded-xl border hairline bg-[var(--paper)] p-5 sm:p-6">
             <p className="kicker text-[var(--muted)]">Product image</p>

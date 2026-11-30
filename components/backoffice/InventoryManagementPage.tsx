@@ -571,7 +571,7 @@ export default function InventoryManagementPage() {
             <History size={15} className="text-[var(--brand-green)]"/>
             <div><h2 className="text-sm font-semibold">Recent stock movements</h2><p className="mt-0.5 text-[10px] text-[var(--muted)]">Search purchase, receipt and transfer history by product, variant, SKU or reference. Dates use Kenya time (EAT).</p></div>
           </div>
-          <form onSubmit={searchMovements} className="grid gap-3 border-b hairline px-4 py-4 sm:grid-cols-2 sm:px-5 lg:grid-cols-[minmax(180px,1fr)_minmax(130px,160px)_minmax(130px,160px)_minmax(145px,170px)_auto] lg:items-end">
+          <form onSubmit={searchMovements} className="grid gap-3 border-b hairline px-4 py-4 sm:grid-cols-2 sm:px-5 xl:grid-cols-3 2xl:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(0,1fr))_auto] xl:items-end">
             <label className="grid gap-1.5 text-xs font-semibold">Search history
               <span className="relative"><Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"/>
                 <input type="search" value={movementQuery} onChange={(event) => setMovementQuery(event.target.value)} placeholder="Product, variant, SKU, reference" maxLength={120} className="min-h-11 w-full rounded-xl border hairline bg-white pl-9 pr-3 text-sm font-normal"/>
@@ -588,7 +588,7 @@ export default function InventoryManagementPage() {
                 <option value="">All movements</option><option value="PURCHASE">Purchase stock</option><option value="RECEIPT">Receive stock</option><option value="TRANSFER">Transfer stock</option>
               </select>
             </label>
-            <div className="flex gap-2 sm:col-span-2 lg:col-span-1">
+            <div className="flex flex-wrap gap-2 sm:col-span-2 xl:col-span-1">
               <button type="submit" disabled={movementLoading} className="min-h-11 rounded-full bg-[var(--brand-green)] px-4 text-xs font-semibold !text-soft-cream disabled:opacity-60">Search</button>
               <button type="button" onClick={clearMovementFilters} className="min-h-11 rounded-full border hairline px-4 text-xs font-semibold">Clear</button>
             </div>

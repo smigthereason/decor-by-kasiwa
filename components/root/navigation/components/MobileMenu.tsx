@@ -37,7 +37,7 @@ export function MobileMenu({ isOpen, onClose, navigation }: MobileMenuProps) {
       {isOpen && (
         <motion.div
           id="site-menu"
-          className="fixed inset-0 z-[60] overflow-y-auto bg-[var(--brand-green)] text-[var(--paper)] shadow-2xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden"
+          className="dbk-mobile-menu fixed inset-0 z-[60] overflow-y-auto bg-[var(--brand-green)] text-[var(--paper)] shadow-2xl [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden"
           initial={{ x: "-100%" }}
           animate={{ x: 0 }}
           exit={{ x: "-100%" }}

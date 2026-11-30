@@ -63,7 +63,7 @@ export default function AdminOverviewPage() {
         <MetricCard index="04" label="Low stock" value={String(data.admin.lowStock)} detail="Products at or below their live reorder threshold." icon={PackageCheck} />
       </section>
 
-      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[1.6fr_1fr] lg:p-8">
+      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:p-8">
         <section className="rounded-xl border hairline bg-[var(--paper)] p-5 sm:p-6">
           <div className="mb-4 flex items-center justify-between">
             <div>

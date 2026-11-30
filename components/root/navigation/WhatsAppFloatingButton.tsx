@@ -11,7 +11,7 @@ export default function WhatsAppFloatingButton() {
       target="_blank"
       rel="noopener noreferrer"
       aria-label="Chat with Decor by Kasiwa on WhatsApp – Hi! Need help?"
-      className="fixed bottom-[90px] right-3 z-50 flex max-w-[calc(100vw-1.5rem)] items-center gap-3 rounded-2xl border border-neutral-200 bg-white px-4 py-3 text-left text-neutral-900 shadow-[0_12px_30px_rgba(0,0,0,0.16)] transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] lg:bottom-6 lg:right-6"
+      className="fixed bottom-[calc(90px+env(safe-area-inset-bottom,0px))] right-3 z-50 flex max-w-[calc(100%-1.5rem)] items-center gap-3 rounded-2xl border border-neutral-200 bg-white px-4 py-3 text-left text-neutral-900 shadow-[0_12px_30px_rgba(0,0,0,0.16)] transition-transform hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366] lg:bottom-6 lg:right-6"
     >
       <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-white shadow-sm">
         <FaWhatsapp aria-hidden="true" className="size-8" />

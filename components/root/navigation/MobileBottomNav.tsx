@@ -20,10 +20,6 @@ export default function MobileBottomNav() {
   const pathname = usePathname();
   const { data: session } = useSession();
 
-  if (pathname.startsWith("/checkout")) {
-    return null;
-  }
-
   const accountHref = getRoleHomePath(session?.user?.role, "/account");
   const profileImage = session?.user?.image || null;
   const [profileImageFailed, setProfileImageFailed] = useState(false);
@@ -38,6 +34,9 @@ export default function MobileBottomNav() {
       : session?.user?.role === "STORE" || session?.user?.role === "MANAGER" || session?.user?.role === "STORE_STAFF"
         ? "Store"
         : "Account";
+
+  // All hooks must run even on checkout routes.
+  if (pathname.startsWith("/checkout")) return null;
 
   const items = [
     ...staticItems,

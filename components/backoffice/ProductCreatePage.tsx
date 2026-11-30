@@ -546,7 +546,7 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
         <p className="mt-3 max-w-3xl text-sm leading-6 text-[var(--muted)]">{managerMode ? "Managers can edit catalogue details and prices. Stock quantities are read-only and production cost is hidden." : (isEditing ? "Every catalogue section available during product creation can be updated here." : "Create a product directly in the Decor By Kasiwa catalogue. New products start with zero stock; add inventory after saving.")}</p>
       </header>
 
-      <form onSubmit={submit} className="mx-auto grid max-w-[1500px] gap-5 p-4 sm:p-6 lg:grid-cols-[1.2fr_0.8fr] lg:p-8">
+      <form onSubmit={submit} className="mx-auto grid max-w-[1500px] gap-5 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] lg:p-8">
         <div className="space-y-5">
           <Card title="Product details">
             <div className="grid gap-4 sm:grid-cols-2">

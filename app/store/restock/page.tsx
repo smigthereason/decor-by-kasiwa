@@ -77,7 +77,7 @@ export default function RestockAlertsPage() {
         {message && <p className="mt-4 text-xs text-[var(--muted)]">{message}</p>}
       </div>
 
-      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[1.2fr_0.8fr] lg:p-8">
+      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] lg:p-8">
         <section className="rounded-xl border hairline bg-[var(--paper)] p-5 sm:p-6">
           <div className="relative">
             <Search size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]" />

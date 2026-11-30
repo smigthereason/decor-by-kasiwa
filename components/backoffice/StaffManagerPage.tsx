@@ -285,12 +285,12 @@ export default function StaffManagerPage() {
                     <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Login sessions</h3><span className="text-[10px] text-[var(--muted)]">{activity.summary.loginCount} tracked</span></div>
                     {latestSessions.length ? (
                       <div className="mt-3 overflow-hidden rounded-xl border hairline">
-                        <div className="hidden grid-cols-[1.1fr_1.1fr_0.6fr_1.2fr] gap-3 border-b hairline bg-[var(--paper)] px-4 py-3 text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)] md:grid">
+                        <div className="hidden grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,0.6fr)_minmax(0,1.2fr)] gap-3 border-b hairline bg-[var(--paper)] px-4 py-3 text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)] md:grid">
                           <span>Login</span><span>Logout / last seen</span><span>Online time</span><span>Last page</span>
                         </div>
                         <div className="divide-y divide-black/5">
                           {latestSessions.map((session) => (
-                            <div key={session._id} className="grid gap-2 px-4 py-4 text-xs md:grid-cols-[1.1fr_1.1fr_0.6fr_1.2fr] md:gap-3">
+                            <div key={session._id} className="grid gap-2 px-4 py-4 text-xs md:grid-cols-[minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,0.6fr)_minmax(0,1.2fr)] md:gap-3">
                               <div><span className="text-[9px] uppercase text-[var(--muted)] md:hidden">Login · </span>{formatDate(session.loginAt)}</div>
                               <div><span className="text-[9px] uppercase text-[var(--muted)] md:hidden">Logout / last seen · </span>{session.online ? "Online now" : formatDate(session.logoutAt || session.lastSeenAt)}</div>
                               <div className="font-semibold"><span className="text-[9px] font-normal uppercase text-[var(--muted)] md:hidden">Online time · </span>{formatMinutes(session.durationMinutes)}</div>

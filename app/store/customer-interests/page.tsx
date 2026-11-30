@@ -102,7 +102,7 @@ export default function CustomerInterestsPage() {
         </label>
       </div>
 
-      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[0.72fr_1.28fr] lg:p-8">
+      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,0.72fr)_minmax(0,1.28fr)] lg:p-8">
         <section className="rounded-xl border hairline bg-[var(--paper)] p-4">
           <div className="flex items-center justify-between gap-3 border-b hairline pb-3">
             <div className="flex items-center gap-2"><UserRound size={16} /><p className="kicker text-[var(--muted)]">Customers</p></div>

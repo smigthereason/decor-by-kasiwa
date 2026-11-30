@@ -429,7 +429,7 @@ export default function ProductDetailClient({
         </div>
 
         {/* DESKTOP PRODUCT EXPERIENCE */}
-        <div className="hidden flex-1 items-stretch lg:grid lg:grid-cols-[1.35fr_0.65fr]">
+        <div className="hidden flex-1 items-stretch lg:grid lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)]">
           {/* LEFT COLUMN: IMAGES */}
           <div className="flex flex-col border-b hairline lg:border-b-0 lg:border-r">
             {productImages.length > 0 ? (

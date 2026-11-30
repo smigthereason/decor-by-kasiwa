@@ -24,8 +24,8 @@
   --paper: var(--soft-cream);
   --paper-2: var(--warm-beige);
   --ink: var(--charcoal);
-  --muted: color-mix(in srgb, var(--charcoal) 58%, var(--soft-cream));
-  --line: color-mix(in srgb, var(--charcoal) 20%, var(--soft-cream));
+  --muted: #777c76;
+  --line: #cecfc8;
   --forest: var(--deep-green);
   --sage: var(--sage-green);
   --sand: var(--warm-beige);
@@ -50,6 +50,8 @@
 
 html {
   scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 html,
@@ -57,6 +59,18 @@ body {
   width: 100%;
   max-width: 100%;
   overflow-x: hidden;
+}
+
+@supports (color: color-mix(in srgb, black, white)) {
+  :root {
+    --muted: color-mix(in srgb, var(--charcoal) 58%, var(--soft-cream));
+    --line: color-mix(in srgb, var(--charcoal) 20%, var(--soft-cream));
+  }
+}
+
+/* Unlike overflow:hidden, clip does not create a second scrolling ancestor. */
+@supports (overflow: clip) {
+  html, body { overflow-x: clip; }
 }
 
 body {
@@ -71,11 +85,8 @@ a {
   text-decoration: none;
 }
 
-button,
-input,
-textarea,
-select {
-  font: inherit;
+@layer base {
+  button, input, textarea, select { font: inherit; }
 }
 
 ::selection {
@@ -90,6 +101,7 @@ select {
 }
 
 .hairline {
+  border-color: var(--line);
   border-color: color-mix(in srgb, var(--ink) 18%, transparent);
 }
 
@@ -163,5 +175,58 @@ select {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* DBK180: shared responsive primitives. No financial values are transformed. */
+@layer base {
+  :where(.dbk-workspace, .dbk-shop) :where(.grid, .flex, .inline-flex) > * {
+    min-inline-size: 0;
+  }
+  :where(.dbk-workspace, .dbk-shop) :where(.flex, .inline-flex) > button {
+    min-inline-size: min-content;
+    max-inline-size: 100%;
+  }
+  :where(.dbk-workspace, .dbk-shop) :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+  :where(.dbk-workspace, .dbk-shop) :where(p, h1, h2, h3, label, dd, td) {
+    overflow-wrap: anywhere;
+  }
+  :where(.dbk-workspace, .dbk-shop) :where(.overflow-auto, .overflow-x-auto) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+}
+
+.dbk-metric { container-type: inline-size; min-width: 0; }
+.dbk-metric-value {
+  font-size: 1.5rem;
+  font-size: clamp(1rem, 10cqi, 1.875rem);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.2;
+}
+.dbk-shop { min-height: 100vh; min-height: 100dvh; }
+.dbk-pos-viewport {
+  height: calc(100vh - 73px - env(safe-area-inset-top, 0px));
+  height: calc(100dvh - 73px - env(safe-area-inset-top, 0px));
+  min-height: 380px;
+}
+@media (min-width: 1024px) {
+  .dbk-pos-viewport { height: 100%; min-height: 0; }
+}
+@media (max-width: 1023px) {
+  .dbk-mobile-header { padding-top: env(safe-area-inset-top, 0px); }
+  .dbk-shop { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+  .dbk-mobile-menu { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+}
+/* Text inputs at 16px prevent focus zoom on iOS. Preserve checkbox/radio sizing. */
+@media (max-width: 767px) {
+  :where(.dbk-workspace, .dbk-shop) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]):not([type="file"]):not([type="button"]):not([type="submit"]), select, textarea) {
+    font-size: 16px;
   }
 }

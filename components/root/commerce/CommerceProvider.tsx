@@ -25,6 +25,7 @@ import {
   isProductSoldOut,
 } from "@/lib/catalogue";
 import { getQuantityLineTotal } from "@/lib/product-pricing";
+import { readBrowserArray, writeBrowserArray } from "@/lib/browser-storage";
 
 type CommerceContextType = {
   hydrated: boolean;
@@ -208,43 +209,14 @@ export function CommerceProvider({
   /* ---------------------------------------------------------------------- */
 
   useEffect(() => {
-    try {
-      const storedCart =
-        localStorage.getItem("kasiwa-cart");
-
-      const storedWishlist =
-        localStorage.getItem(
-          "kasiwa-wishlist",
-        );
-
-      const storedOrders =
-        localStorage.getItem("kasiwa-orders");
-
-      if (storedCart) {
-        setCart(JSON.parse(storedCart));
-      }
-
-      if (storedWishlist) {
-        setWishlist(
-          JSON.parse(storedWishlist),
-        );
-      }
-
-      if (storedOrders) {
-        setOrders(JSON.parse(storedOrders));
-      }
-
-      /*
-       * Remove the old prototype account.
-       * Authentication is now owned by NextAuth.
-       */
-      localStorage.removeItem("kasiwa-user");
-    } catch (error) {
-      console.error(
-        "Failed to hydrate commerce state:",
-        error,
-      );
-    }
+    const storedCart = readBrowserArray<CartLine>("kasiwa-cart");
+    const storedWishlist = readBrowserArray<string>("kasiwa-wishlist");
+    const storedOrders = readBrowserArray<DemoOrder>("kasiwa-orders");
+    if (storedCart) setCart(storedCart);
+    if (storedWishlist) setWishlist(storedWishlist);
+    if (storedOrders) setOrders(storedOrders);
+    // Authentication belongs to NextAuth, not browser commerce storage.
+    try { window.localStorage.removeItem("kasiwa-user"); } catch { /* optional storage */ }
 
     setStorageHydrated(true);
   }, []);
@@ -325,19 +297,13 @@ export function CommerceProvider({
   useEffect(() => {
     if (!storageHydrated) return;
 
-    localStorage.setItem(
-      "kasiwa-cart",
-      JSON.stringify(cart),
-    );
+    writeBrowserArray("kasiwa-cart", cart);
   }, [cart, storageHydrated]);
 
   useEffect(() => {
     if (!storageHydrated) return;
 
-    localStorage.setItem(
-      "kasiwa-wishlist",
-      JSON.stringify(wishlist),
-    );
+    writeBrowserArray("kasiwa-wishlist", wishlist);
   }, [
     wishlist,
     storageHydrated,
@@ -346,10 +312,7 @@ export function CommerceProvider({
   useEffect(() => {
     if (!storageHydrated) return;
 
-    localStorage.setItem(
-      "kasiwa-orders",
-      JSON.stringify(orders),
-    );
+    writeBrowserArray("kasiwa-orders", orders);
   }, [orders, storageHydrated]);
 
   /* ---------------------------------------------------------------------- */

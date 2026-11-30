@@ -124,7 +124,7 @@ function AlertBadge({ count, dark = false, chats = false }: { count: number; dar
   return (
     <span
       className={[
-        "inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[9px] font-bold tabular-nums",
+        "inline-flex min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 text-[9px] font-bold tabular-nums",
         dark ? "bg-[var(--paper)] text-[var(--brand-green)]" : "bg-[var(--brand-green)] !text-soft-cream",
       ].join(" ")}
       aria-label={`${count} ${chats ? "accessible WhatsApp conversations" : "notifications"}`}
@@ -223,9 +223,9 @@ export default function BackOfficeShell({
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full bg-[var(--paper-2)] text-[var(--ink)] lg:h-screen lg:overflow-hidden">
+    <div className="dbk-workspace min-h-screen w-full max-w-full bg-[var(--paper-2)] text-[var(--ink)] lg:h-screen lg:overflow-hidden">
       <StaffActivityTracker />
-      <header className="sticky top-0 z-50 border-b border-[var(--ink)]/[0.09] bg-[var(--paper)] lg:hidden">
+      <header className="dbk-mobile-header sticky top-0 z-50 border-b border-[var(--ink)]/[0.09] bg-[var(--paper)] lg:hidden">
         <div className="flex items-center justify-between px-4 py-4">
           <Link href={rootHref} className="flex items-center gap-3">
             <Image src={Logo} alt="Decor by Kasiwa" width={160} height={80} priority className="h-auto w-[120px]" />
@@ -244,7 +244,7 @@ export default function BackOfficeShell({
       <AnimatePresence>
         {menuOpen && (
           <motion.div
-            className="fixed inset-0 z-[60] overflow-y-auto bg-[var(--ink)] text-[var(--paper)] [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:hidden"
+            className="dbk-mobile-menu fixed inset-0 z-[60] overflow-y-auto bg-[var(--ink)] text-[var(--paper)] [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden lg:hidden"
             initial={{ y: "-100%" }}
             animate={{ y: 0 }}
             exit={{ y: "-100%" }}
@@ -268,7 +268,7 @@ export default function BackOfficeShell({
 
               <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.04] p-4">
                 <p className="text-sm font-semibold text-white">{staffName}</p>
-                <p className="mt-1 text-[11px] text-white/55">{staffEmail}</p>
+                <p className="mt-1 break-all text-[11px] text-white/55">{staffEmail}</p>
                 <span className="mt-3 inline-flex rounded-full border border-white/10 bg-white/[0.06] px-3 py-1.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-white/75">
                   {staffRoleLabel}
                 </span>
@@ -289,10 +289,10 @@ export default function BackOfficeShell({
                       <Link
                         href={item.href}
                         onClick={() => setMenuOpen(false)}
-                        className="group flex items-center justify-between gap-4 py-3 text-[clamp(2rem,7vw,3.5rem)] font-medium leading-none tracking-[-0.06em]"
+                        className="group flex items-center justify-between gap-4 py-3 text-[clamp(1.25rem,5.5vw,2.5rem)] font-medium leading-none tracking-[-0.06em]"
                       >
                         <span className="flex min-w-0 items-center gap-3">
-                          <span className="relative inline-block origin-left transition-transform duration-300 ease-out group-hover:scale-[1.03]">
+                          <span className="relative inline-block min-w-0 break-words origin-left transition-transform duration-300 ease-out group-hover:scale-[1.03]">
                             {item.label}
                             <span className={["absolute bottom-0 left-0 h-[2px] bg-[var(--paper-2)] transition-all duration-300", active ? "w-full" : "w-0 group-hover:w-full"].join(" ")} />
                           </span>
@@ -357,7 +357,7 @@ export default function BackOfficeShell({
                   >
                     <span className="flex min-w-0 items-center gap-3">
                       <Icon size={15} strokeWidth={1.35} className="shrink-0 transition-transform duration-300 group-hover:scale-110" />
-                      <span className="relative whitespace-nowrap">
+                      <span className="relative min-w-0 break-words">
                         {item.label}
                         <span className={["absolute -bottom-1 left-0 h-[2px] transition-all duration-300 ease-out", active ? "w-full bg-white" : "w-0 bg-white/60 group-hover:w-full"].join(" ")} />
                       </span>
@@ -400,7 +400,7 @@ export default function BackOfficeShell({
           </div>
         </aside>
 
-        <div className="min-w-0 max-w-full overflow-x-hidden lg:flex lg:h-screen lg:min-h-0 lg:flex-col lg:overflow-hidden">
+        <div className="min-w-0 max-w-full lg:flex lg:h-screen lg:min-h-0 lg:flex-col lg:overflow-hidden">
           <header className="hidden min-h-[78px] shrink-0 items-center justify-between border-b border-[var(--ink)]/[0.09] bg-[var(--paper)] px-5 sm:px-7 lg:flex lg:px-9">
             <div>
               <p className="text-[8px] font-semibold uppercase tracking-[0.16em] text-[var(--muted)]">Decor by Kasiwa</p>
@@ -415,7 +415,7 @@ export default function BackOfficeShell({
               <span className="size-1.5 rounded-full bg-[var(--sage-green)]" title="Live operations" />
             </div>
           </header>
-          <main className="min-w-0 max-w-full overflow-x-hidden lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">{children}</main>
+          <main className="min-w-0 max-w-full lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">{children}</main>
         </div>
       </div>
     </div>

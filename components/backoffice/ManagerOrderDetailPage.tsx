@@ -127,7 +127,7 @@ export default function ManagerOrderDetailPage({ mode }: { mode: Mode }) {
         {message && <p className="mt-4 text-xs text-[var(--muted)]">{message}</p>}
       </div>
 
-      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[1.4fr_0.8fr] lg:p-8">
+      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)] lg:p-8">
         <section className="rounded-xl border hairline bg-[var(--paper)] p-5 sm:p-6">
           <h2 className="text-lg font-medium">Items</h2>
           <div className="mt-4 divide-y hairline">
