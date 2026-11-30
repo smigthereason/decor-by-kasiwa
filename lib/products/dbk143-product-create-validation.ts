@@ -15,16 +15,17 @@ export function dbk143ProductCreatePreflight(input: {
 }): Dbk143Issue | null {
   const priceText = input.wholesalePrice.trim();
   const minimumText = input.wholesaleMinQuantity.trim();
-  if (priceText || minimumText) {
+  // Blank or zero means retail-only; legacy thresholds must not block saving.
+  if (priceText && Number(priceText) !== 0) {
     const wholesale = Number(priceText);
     if (!priceText || !Number.isFinite(wholesale) || wholesale <= 0) {
-      return {field:'wholesalePrice',message:'Enter a valid wholesale price, or clear both wholesale fields.'};
+      return {field:'wholesalePrice',message:'Enter a valid wholesale price, or leave it blank for a retail-only product.'};
     }
     if (wholesale >= input.retailPrice) {
       return {field:'wholesalePrice',message:'Wholesale price must be lower than the retail price.'};
     }
     const minimum = Number(minimumText);
-    if (!minimumText || !Number.isInteger(minimum) || minimum < 2) {
+    if (!minimumText || !Number.isSafeInteger(minimum) || minimum < 2) {
       return {field:'wholesaleMinQuantity',message:'Enter the minimum wholesale quantity (2 or more) when you set a wholesale price.'};
     }
   }

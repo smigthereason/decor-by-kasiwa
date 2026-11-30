@@ -126,6 +126,7 @@ export async function GET(
       rating,
       reviewCount,
       "primaryCategory": primaryCategory._ref,
+      "primaryCategoryTitle": primaryCategory->title,
       "categories": categories[]._ref,
       "collections": collections[]._ref,
       "spaces": spaces[]._ref,
@@ -185,6 +186,7 @@ export async function GET(
       })),
       locationBalances:product.inventory?.locationBalances || [],
     },stockRows);
+    product.stockLocationIds = [...new Set(stockRows.map(row => row.location_id).filter(id => id !== "__UNALLOCATED__"))];
     // Expose only aggregate quantities from the authoritative ledger for the editor.
     product.nonVariantStock = stockRows.filter(row => row.variant_id === "").reduce(
       (total, row) => ({ onHand: total.onHand + Number(row.on_hand), incoming: total.incoming + Number(row.incoming) }),
@@ -382,29 +384,34 @@ export async function PATCH(
 
     const wholesaleFieldsProvided = body.wholesalePrice !== undefined || body.wholesaleMinQuantity !== undefined;
     if (wholesaleFieldsProvided) {
-      const wholesalePriceText = cleanString(body.wholesalePrice);
-      const wholesaleQuantityText = cleanString(body.wholesaleMinQuantity);
-      if (!wholesalePriceText && !wholesaleQuantityText) {
+      // Partial API updates retain the other wholesale field. Explicit blank/zero
+      // price disables wholesale and removes a stale threshold as well.
+      const previous = body.wholesalePrice === undefined || body.wholesaleMinQuantity === undefined
+        ? await serverClient.fetch<{ wholesalePrice?: number; wholesaleMinQuantity?: number } | null>(
+            `*[_type == "product" && _id == $productId][0]{wholesalePrice,wholesaleMinQuantity}`,
+            { productId }, { cache: "no-store" }) : null;
+      const rawPrice = body.wholesalePrice === undefined ? previous?.wholesalePrice : body.wholesalePrice;
+      const rawMinimum = body.wholesaleMinQuantity === undefined ? previous?.wholesaleMinQuantity : body.wholesaleMinQuantity;
+      const wholesalePrice = numericValue(rawPrice);
+      if (rawPrice === undefined || rawPrice === null || (typeof rawPrice === "string" && !rawPrice.trim()) || wholesalePrice === 0) {
         productUnset.push("wholesalePrice", "wholesaleMinQuantity");
       } else {
-        const wholesalePrice = numericValue(body.wholesalePrice);
-        const wholesaleMinQuantity = numericValue(body.wholesaleMinQuantity);
-        if (!(wholesalePrice && wholesalePrice > 0)) {
-          return NextResponse.json({ message: "Wholesale price must be greater than zero." }, { status: 400 });
+        const wholesaleMinQuantity = numericValue(rawMinimum);
+        if (wholesalePrice === undefined || wholesalePrice <= 0) {
+          return NextResponse.json({ code: "DBK181_WHOLESALE_PRICE", message: "Wholesale price must be greater than zero." }, { status: 400 });
         }
-        if (!(wholesaleMinQuantity && Math.floor(wholesaleMinQuantity) >= 2)) {
-          return NextResponse.json({ message: "Wholesale quantity threshold must be at least 2." }, { status: 400 });
+        if (wholesaleMinQuantity === undefined || !Number.isSafeInteger(wholesaleMinQuantity) || wholesaleMinQuantity < 2) {
+          return NextResponse.json({ code: "DBK181_WHOLESALE_MINIMUM", message: "Wholesale minimum quantity must be a whole number of at least 2 when a wholesale price is set." }, { status: 400 });
         }
         const currentRetailPrice = retailPrice ?? await serverClient.fetch<number | null>(
           `*[_type == "product" && _id == $productId][0].price`,
-          { productId },
-          { cache: "no-store" },
+          { productId }, { cache: "no-store" },
         );
         if (!(currentRetailPrice && wholesalePrice < currentRetailPrice)) {
-          return NextResponse.json({ message: "Wholesale price must be lower than the retail price." }, { status: 400 });
+          return NextResponse.json({ code: "DBK181_WHOLESALE_PRICE_ORDER", message: "Wholesale price must be lower than the retail price." }, { status: 400 });
         }
         productPatch.wholesalePrice = wholesalePrice;
-        productPatch.wholesaleMinQuantity = Math.floor(wholesaleMinQuantity);
+        productPatch.wholesaleMinQuantity = wholesaleMinQuantity;
       }
     }
 
@@ -452,11 +459,16 @@ export async function PATCH(
 
     if (body.primaryCategory !== undefined) {
       const primaryCategory = cleanString(body.primaryCategory);
-      if (!primaryCategory) return NextResponse.json({ message: "Primary category is required." }, { status: 400 });
+      if (!primaryCategory) return NextResponse.json({ code: "DBK181_PRIMARY_CATEGORY_REQUIRED", message: "Primary category is required." }, { status: 400 });
+      const categoryExists = await serverClient.fetch<string | null>(
+        `*[_type == "category" && _id == $primaryCategory][0]._id`, { primaryCategory }, { cache: "no-store" });
+      if (!categoryExists) return NextResponse.json({ code: "DBK181_PRIMARY_CATEGORY_INVALID", message: "The selected primary category no longer exists. Reload the product and select an existing category." }, { status: 400 });
       productPatch.primaryCategory = { _type: "reference", _ref: primaryCategory };
     }
     if (body.categories !== undefined) {
-      const primaryCategory = cleanString(body.primaryCategory);
+      const primaryCategory = body.primaryCategory === undefined
+        ? await serverClient.fetch<string | null>(`*[_type == "product" && _id == $productId][0].primaryCategory._ref`, { productId }, { cache: "no-store" })
+        : cleanString(body.primaryCategory);
       productPatch.categories = references(jsonArray(body.categories).filter((categoryId) => categoryId !== primaryCategory));
     }
     if (body.collections !== undefined) productPatch.collections = references(jsonArray(body.collections));

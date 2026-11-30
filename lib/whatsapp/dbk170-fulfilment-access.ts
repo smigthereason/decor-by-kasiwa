@@ -7,7 +7,7 @@ export function waFulfilmentAccess(employee:FulfilmentEmployee){
   if(employee.status!=='ACTIVE')return null;
   const admin=employee.role==='ADMIN';
   if(!admin&&employee.assignedStore?._id!==WA_FULFILMENT_STORE)return null;
-  const manager=admin||(['MANAGER','STORE'].includes(employee.role)&&whatsappAccess(employee.role,employee.status,employee.permissions)?.supervise===true);
+  const manager=admin||(['MANAGER','STORE','STORE_STAFF'].includes(employee.role)&&whatsappAccess(employee.role,employee.status,employee.permissions)?.supervise===true);
   const stages=WA_STAGES.filter(stage=>employee.role===`${stage}_STAFF`||(['STORE_STAFF','MANAGER','STORE','PRODUCTION_STAFF','PACKAGING_STAFF','DELIVERY_STAFF'].includes(employee.role)&&employee.permissions?.includes(stage)));
   return manager||stages.length?{manager,stages:manager?[...WA_STAGES]:stages}:null;
 }

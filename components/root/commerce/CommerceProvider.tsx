@@ -227,6 +227,7 @@ export function CommerceProvider({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
 
     async function loadCatalogue() {
       try {
@@ -234,6 +235,7 @@ export function CommerceProvider({
           "/api/catalog",
           {
             cache: "no-store",
+            signal: controller.signal,
           },
         );
 
@@ -266,6 +268,7 @@ export function CommerceProvider({
           setCatalogueError(null);
         }
       } catch (error) {
+        if (cancelled || controller.signal.aborted) return;
         console.error(
           "Failed to load live catalogue:",
           error,
@@ -287,6 +290,7 @@ export function CommerceProvider({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, []);
 

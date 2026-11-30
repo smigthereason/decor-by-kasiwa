@@ -3,6 +3,7 @@ import "server-only";
 import { neon } from "@neondatabase/serverless";
 import { requireStaffAccess } from "@/lib/auth/authorization";
 import { whatsappAccess } from "@/lib/whatsapp/dbk169-access";
+import { waFulfilmentAccess } from "@/lib/whatsapp/dbk170-fulfilment-access";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +58,7 @@ export default async function StoreWhatsAppSalesPage() {
   );
   const summary = canReadSummary ? await productionOrderSummary() : null;
   const canUseInbox = !!whatsappAccess(role,customer.status,customer.permissions);
+  const fulfilmentAccess = waFulfilmentAccess(customer);
 
   const cards = summary ? [
     ["Awaiting payment", summary.awaitingPayment],
@@ -109,9 +111,9 @@ export default async function StoreWhatsAppSalesPage() {
         <article className="rounded-xl border border-[var(--ink)]/10 bg-[var(--paper)] p-5">
           <h2 className="font-semibold">Payments and stock</h2>
           <p className="mt-2 text-sm text-[var(--muted)]">
-            Only authorized administrators can reconcile payments, approve fulfillment changes or post stock.
-            Contact an administrator if an order needs attention.
+            Only authorized administrators can reconcile payments or approve stock exceptions. Delegated fulfilment supervisors can manage WhatsApp order assignments and stages.
           </p>
+          {fulfilmentAccess && <a href="/store/whatsapp/fulfillment" className="mt-4 inline-block rounded-lg bg-[var(--brand-green)] px-4 py-2 text-sm font-semibold text-white">Open WhatsApp orders &amp; fulfilment</a>}
         </article>
       </section>
     </main>

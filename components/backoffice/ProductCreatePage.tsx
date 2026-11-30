@@ -37,6 +37,8 @@ type EditorProduct = {
   rating?: number;
   reviewCount?: number;
   primaryCategory?: string;
+  primaryCategoryTitle?: string;
+  stockLocationIds?: string[];
   categories?: string[];
   collections?: string[];
   spaces?: string[];
@@ -128,6 +130,10 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
   const managerMode = mode === "manager";
   const [options, setOptions] = useState<OptionsPayload>({ categories: [], collections: [], spaces: [], styles: [], products: [], storeLocations: [] });
   const [product, setProduct] = useState<EditorProduct | null>(null);
+  const [primaryCategory, setPrimaryCategory] = useState("");
+  const [wholesalePriceInput, setWholesalePriceInput] = useState("");
+  const [wholesaleMinimumInput, setWholesaleMinimumInput] = useState("");
+  const [optionsFailed, setOptionsFailed] = useState(false);
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [loadingProduct, setLoadingProduct] = useState(isEditing);
   const [neonInventory, setNeonInventory] = useState(false);
@@ -172,7 +178,7 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
         setOptions(payload);
         if (!isEditing) setNeonInventory(payload.stockAuthority === 'neon');
       })
-      .catch((cause) => setMessage(cause instanceof Error ? cause.message : "Unable to load product options."))
+      .catch((cause) => { setOptionsFailed(true); setMessage(cause instanceof Error ? cause.message : "Unable to load product options."); })
       .finally(() => setLoadingOptions(false));
   }, []);
 
@@ -185,6 +191,9 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
         const next = payload.product;
         setNeonInventory(payload.stockAuthority === "neon");
         setProduct(next);
+        setPrimaryCategory(next.primaryCategory || "");
+        setWholesalePriceInput(next.wholesalePrice != null && next.wholesalePrice !== 0 ? String(next.wholesalePrice) : "");
+        setWholesaleMinimumInput(next.wholesalePrice && next.wholesalePrice > 0 && next.wholesaleMinQuantity ? String(next.wholesaleMinQuantity) : "");
         setSelected({
           categories: next.categories || [],
           collections: next.collections || [],
@@ -300,7 +309,7 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || loadingOptions || optionsFailed) return;
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const catalogueOnly = isEditing && neonInventory && submitter?.getAttribute("data-save-mode") === "catalogue-only";
     if (catalogueOnly && !window.confirm("Save catalogue changes only? All unsaved variant edits and variant image selections will be discarded. Existing variants and stock are unchanged.")) return;
@@ -354,6 +363,17 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
       if (product?._rev) form.set("productRevision", product._rev);
       if (!neonInventory && product?.inventory?._rev) form.set("inventoryRevision", product.inventory._rev);
     }
+    // Never let a disabled select or a legacy orphan threshold corrupt the payload.
+    if (!primaryCategory) {
+      setMessage("Select a primary category before saving.");
+      setSaving(false);
+      event.currentTarget.querySelector<HTMLSelectElement>('[name="primaryCategory"]')?.focus();
+      return;
+    }
+    if (isEditing && primaryCategory === product?.primaryCategory) form.delete("primaryCategory");
+    else form.set("primaryCategory", primaryCategory);
+    form.set("wholesalePrice", wholesalePriceInput);
+    form.set("wholesaleMinQuantity", wholesalePriceInput.trim() && Number(wholesalePriceInput) !== 0 ? wholesaleMinimumInput : "");
     const retailPrice = Number(form.get("price"));
     const compareAtPrice = Number(form.get("compareAtPrice"));
     if (compareAtPrice > 0 && retailPrice > 0 && compareAtPrice <= retailPrice) {
@@ -364,22 +384,26 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
       event.currentTarget.querySelector<HTMLInputElement>('[name="compareAtPrice"]')?.focus();
       return;
     }
-    // DBK143: validate related fields together before sending a product create request.
+    // DBK181: apply the existing wholesale rules to both creation and editing.
     // Never guess a wholesale threshold: the business must choose when the price applies.
-    const createIssue = !isEditing ? dbk143ProductCreatePreflight({
+    const createIssue = dbk143ProductCreatePreflight({
       retailPrice,
       wholesalePrice: String(form.get("wholesalePrice") || ""),
       wholesaleMinQuantity: String(form.get("wholesaleMinQuantity") || ""),
       storeLocationId: String(form.get("storeLocationId") || ""),
-      requiresInventoryLocation: !managerMode && neonInventory,
-    }) : null;
+      requiresInventoryLocation: !isEditing && !managerMode && neonInventory,
+    });
     if (createIssue) {
       setMessage(createIssue.message);
       setSaving(false);
       event.currentTarget.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${createIssue.field}"]`)?.focus();
       return;
     }
-    form.set("categories", JSON.stringify(selected.categories));
+    // Preserve the existing references on unrelated edits; changing the primary
+    // category still re-filters additional categories at the server boundary.
+    if (isEditing && primaryCategory === product?.primaryCategory &&
+        JSON.stringify(selected.categories) === JSON.stringify(product?.categories || [])) form.delete("categories");
+    else form.set("categories", JSON.stringify(selected.categories));
     form.set("collections", JSON.stringify(selected.collections));
     form.set("spaces", JSON.stringify(selected.spaces));
     form.set("styles", JSON.stringify(selected.styles));
@@ -390,8 +414,30 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
       if (!visibility.onSale) {
         form.set(field, "");
       } else if (typeof value === "string" && value.trim()) {
-        form.set(field, new Date(value).toISOString());
+        const date = new Date(value);
+        if (!Number.isFinite(date.getTime())) {
+          setMessage(field === "saleStartAt" ? "Enter a valid sale start date and time." : "Enter a valid sale end date and time.");
+          setSaving(false);
+          event.currentTarget.querySelector<HTMLInputElement>(`[name="${field}"]`)?.focus();
+          return;
+        }
+        form.set(field, date.toISOString());
       }
+    }
+    const saleStart = String(form.get("saleStartAt") || "");
+    const saleEnd = String(form.get("saleEndAt") || "");
+    if (saleStart && saleEnd && new Date(saleEnd).getTime() <= new Date(saleStart).getTime()) {
+      setMessage("Sale end must be after sale start.");
+      setSaving(false);
+      event.currentTarget.querySelector<HTMLInputElement>('[name="saleEndAt"]')?.focus();
+      return;
+    }
+    const salePrice = Number(form.get("salePrice"));
+    if (salePrice > 0 && retailPrice > 0 && salePrice >= retailPrice) {
+      setMessage("Sale price must be lower than the retail price.");
+      setSaving(false);
+      event.currentTarget.querySelector<HTMLInputElement>('[name="salePrice"]')?.focus();
+      return;
     }
     form.set("galleryExisting", JSON.stringify(existingGallery.map((image) => ({ key: image._key, assetRef: image.assetRef }))));
 
@@ -506,7 +552,7 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
         const fallback = response.status === 409
           ? (isEditing ? 'Product changes were rejected. If you are adding variants to existing stock, reconcile the stock first. For non-variant edits, use Save catalogue changes only. Otherwise reload and retry.' : 'A product conflict was detected. Check existing products before retrying.')
           : response.status === 400
-            ? 'The product could not be saved. Check the wholesale minimum quantity, primary category and inventory location, then try again.'
+            ? 'The server rejected this product save (HTTP 400) without a specific validation message. Your changes are still in the editor. Contact support with the product ID and error code from the browser console.'
             : `Unable to ${isEditing ? "update" : "create"} product (${response.status}).`;
         const generic = !payload.message || /^(?:error\s*40[09]|bad request|request failed)$/i.test(payload.message.trim());
         // Diagnostic codes remain in the browser console, not the customer-facing message.
@@ -533,6 +579,10 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
   }
 
   const inventory = product?.inventory;
+  const stockLocationIds = product?.stockLocationIds || (inventory?.locationBalances || [])
+    .map(row => row.store?._ref || row.storeId || "").filter(Boolean);
+  const locationName = (id: string) => options.storeLocations.find(location => location._id === id)?.name
+    || (id === inventory?.defaultStoreId ? inventory?.defaultStoreName : undefined) || id;
   const currentLocationBalance = inventory?.locationBalances?.find((row) =>
     (row.store?._ref || row.storeId) === inventory.defaultStoreId,
   );
@@ -556,10 +606,10 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
                 <Field label="Compare-at price" hint="Original price shown crossed out during a sale"><input name="compareAtPrice" type="number" min="0" step="0.01" defaultValue={product?.compareAtPrice ?? ""} aria-invalid={Boolean(pricingError)} onChange={() => setPricingError(null)} /></Field>
                 {pricingError && <p role="alert" className="mt-2 text-xs font-medium text-red-700">{pricingError}</p>}
               </div>
-              <Field label="Wholesale price (KES)" hint="Optional discounted unit price"><input name="wholesalePrice" type="number" min="1" step="0.01" defaultValue={product?.wholesalePrice ?? ""} /></Field>
-              <Field label="Wholesale minimum quantity" hint="Required when wholesale price is set. Choose 2 or more units."><input name="wholesaleMinQuantity" type="number" min="2" step="1" defaultValue={product?.wholesaleMinQuantity ?? ""} /></Field>
-              <p className="sm:col-span-2 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-[11px] leading-5 text-[var(--muted)]">When both wholesale fields are set, quantities below the threshold use the retail price. At the threshold and above, the wholesale unit price applies automatically in cart, checkout and POS.</p>
-              <Field label="Primary category *" className="sm:col-span-2"><select name="primaryCategory" required disabled={loadingOptions} defaultValue={product?.primaryCategory || ""}><option value="">Select category</option>{options.categories.map((item)=><option key={item._id} value={item._id}>{item.title}</option>)}</select></Field>
+              <Field label="Wholesale price (KES)" hint="Optional discounted unit price"><input name="wholesalePrice" type="number" min="0" step="0.01" value={wholesalePriceInput} onChange={event => setWholesalePriceInput(event.target.value)} /></Field>
+              <Field label="Wholesale minimum quantity" hint="Required when wholesale price is set. Choose 2 or more units."><input name="wholesaleMinQuantity" type="number" min="2" step="1" value={wholesaleMinimumInput} disabled={!(Number(wholesalePriceInput) > 0)} required={Number(wholesalePriceInput) > 0} onChange={event => setWholesaleMinimumInput(event.target.value)} /></Field>
+              <p className="sm:col-span-2 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-[11px] leading-5 text-[var(--muted)]">Retail-only products: leave wholesale price blank (or zero); no minimum quantity is needed. When a wholesale price is set, quantities below the threshold use the retail price. At the threshold and above, the wholesale unit price applies automatically in cart, checkout and POS.</p>
+              <Field label="Primary category *" className="sm:col-span-2"><select name="primaryCategory" required disabled={loadingOptions || optionsFailed} value={primaryCategory} onChange={event => setPrimaryCategory(event.target.value)}><option value="">Select category</option>{product?.primaryCategory && !options.categories.some(item => item._id === product.primaryCategory) && <option value={product.primaryCategory}>{product.primaryCategoryTitle || "Existing category (not in current options)"}</option>}{options.categories.map((item)=><option key={item._id} value={item._id}>{item.title}</option>)}</select></Field>
               <Field label="Short description" className="sm:col-span-2"><textarea name="shortDescription" rows={3} defaultValue={product?.shortDescription || ""}/></Field>
               <Field label="Full description" className="sm:col-span-2"><textarea name="description" rows={6} defaultValue={product?.description || ""}/></Field>
             </div>
@@ -619,16 +669,26 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
               <Field label="Incoming"><input name={managerMode ? undefined : "incoming"} type="number" min="0" readOnly={managerMode || neonInventory} aria-readonly={managerMode || neonInventory} defaultValue={inventory?.incoming ?? 0} /></Field>
               <Field label="Reorder level"><input name={managerMode ? undefined : "reorderPoint"} type="number" min="0" readOnly={managerMode} aria-readonly={managerMode} defaultValue={inventory?.reorderPoint ?? 5} /></Field>
               {!managerMode && <Field label="Cost of Production / Initial Cost (KES)" hint="Used as procurement cost / COGS in profit & loss"><input name="procurementCost" type="number" min="0" step="0.01" defaultValue={product?.procurementCost ?? inventory?.unitCost ?? 0} /></Field>}
+              {isEditing && neonInventory ? (
+                <div className="sm:col-span-2 space-y-2 rounded-xl border hairline p-3 text-sm">
+                  <p className="font-semibold">Inventory locations (read-only)</p>
+                  <p>Default store: {inventory?.defaultStoreId ? locationName(inventory.defaultStoreId) : "No default store recorded"}</p>
+                  <p>Registered stock locations: {stockLocationIds.length ? stockLocationIds.map(locationName).join(", ") : "No allocated stock locations"}</p>
+                  <p className="text-xs text-[var(--muted)]">Existing location assignments and stock balances are retained when saving catalogue changes. Use Inventory to manage stock locations and transfers.</p>
+                </div>
+              ) : (
               <Field label={!isEditing && neonInventory ? "Inventory location *" : "Inventory location"} hint={!isEditing && neonInventory ? "Required for new products. Starting stock is zero; add stock through Inventory after saving." : "Default assignment; stock balances are still tracked per location"} className="sm:col-span-2 lg:col-span-1 xl:col-span-2">
                 <div className="relative">
                   <select name="storeLocationId" defaultValue={inventory?.defaultStoreId || ""} disabled={managerMode} required={!isEditing && !managerMode && neonInventory} className="min-h-11 w-full appearance-none rounded-lg border bg-[var(--paper)] pl-4 pr-11 text-sm">
                     <option value="">{!isEditing && neonInventory ? "Select an inventory location" : "Unassigned (default)"}</option>
+                    {inventory?.defaultStoreId && !options.storeLocations.some(location => location._id === inventory.defaultStoreId) && <option value={inventory.defaultStoreId}>{inventory.defaultStoreName || "Existing default store"} (not in active locations)</option>}
                     {options.storeLocations.map((location) => <option key={location._id} value={location._id}>{location.name}{location.locationType ? ` · ${location.locationType === "MAIN" ? "Main" : "Branch"}` : ""}{location.code ? ` · ${location.code}` : ""}</option>)}
                   </select>
                   {managerMode && isEditing && <input type="hidden" name="storeLocationId" value={inventory?.defaultStoreId || ""} />}
                   <ChevronDown size={15} className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"/>
                 </div>
               </Field>
+              )}
             </div>
           </Card>
 
@@ -658,7 +718,7 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
               <VisibilityToggle label="Featured" checked={visibility.featured} onChange={(checked)=>setVisibility((current)=>({...current,featured:checked}))}/>
               <VisibilityToggle label="New arrival" checked={visibility.newArrival} onChange={(checked)=>setVisibility((current)=>({...current,newArrival:checked}))}/>
               <VisibilityToggle label="Best seller" checked={visibility.bestSeller} onChange={(checked)=>setVisibility((current)=>({...current,bestSeller:checked}))}/>
-              <VisibilityToggle label="On sale" checked={visibility.onSale} onChange={(checked)=>setVisibility((current)=>({...current,onSale:checked}))}/>
+              <VisibilityToggle label="On sale (promotional discount)" checked={visibility.onSale} onChange={(checked)=>setVisibility((current)=>({...current,onSale:checked}))}/>
             </div>
             {visibility.onSale && (
               <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
@@ -691,8 +751,8 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
             </div>
           </Card>}
           {message && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-800">{message}</p>}
-          <button type="submit" formNoValidate={Boolean(product?.dbk151Pending)} disabled={saving || loadingOptions || (needsAllocation && (!canAllocate || (!product?.dbk151AllocationCommitted && legacyLocations.some(l=>l.incoming>0))))} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--brand-green)] px-6 text-[10px] font-semibold uppercase tracking-[0.08em] !text-soft-cream disabled:opacity-50"><Save size={14}/>{saving ? (isEditing ? "Saving product…" : "Creating product…") : (isEditing ? (needsAllocation ? (product?.dbk151Pending ? "Finish pending allocation" : "Allocate stock & save variants") : "Save all product changes") : "Create product")}</button>
-          {isEditing && neonInventory && !retryVariantRegistration && !product?.dbk151Pending && <button type="submit" data-save-mode="catalogue-only" disabled={saving || loadingOptions || !product?._rev} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full border hairline px-6 text-xs font-semibold disabled:opacity-50">Save catalogue changes only</button>}
+          <button type="submit" formNoValidate={Boolean(product?.dbk151Pending)} disabled={saving || loadingOptions || optionsFailed || (needsAllocation && (!canAllocate || (!product?.dbk151AllocationCommitted && legacyLocations.some(l=>l.incoming>0))))} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--brand-green)] px-6 text-[10px] font-semibold uppercase tracking-[0.08em] !text-soft-cream disabled:opacity-50"><Save size={14}/>{saving ? (isEditing ? "Saving product…" : "Creating product…") : (isEditing ? (needsAllocation ? (product?.dbk151Pending ? "Finish pending allocation" : "Allocate stock & save variants") : "Save all product changes") : "Create product")}</button>
+          {isEditing && neonInventory && !retryVariantRegistration && !product?.dbk151Pending && <button type="submit" data-save-mode="catalogue-only" disabled={saving || loadingOptions || optionsFailed || !product?._rev} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full border hairline px-6 text-xs font-semibold disabled:opacity-50">Save catalogue changes only</button>}
         </div>
       </form>
     </div>

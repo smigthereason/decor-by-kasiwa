@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
-import { ArrowLeft, Boxes, Check, ImagePlus, MapPin, Pencil, Archive, X } from "lucide-react";
+import { ArrowLeft, Boxes, Check, ImagePlus, MapPin, Pencil, Trash2, X } from "lucide-react";
 
 import LiveDataState from "@/components/backoffice/LiveDataState";
 import ProductCreatePage from "@/components/backoffice/ProductCreatePage";
@@ -80,7 +80,7 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
 
   async function archiveProduct() {
     if (mode !== "admin" || archiving) return;
-    if (!window.confirm(`Remove ${product?.name || "this product"} from sale? It will no longer be offered on the website or POS. Existing stock, orders and history will be preserved. You can restore sales channels by editing the product later.`)) return;
+    if (!window.confirm(`Delete ${product?.name || "this product"} from the active catalogue? This archives the product from website and POS sales; it does not permanently delete stock, orders or history. To end a promotional discount instead, cancel and turn off On sale in Edit all details. You can restore sales channels later.`)) return;
 
     setArchiving(true);
     setMessage(null);
@@ -89,12 +89,12 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
         method: "POST",
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(typeof result?.message === "string" ? result.message : "Unable to remove the product from sale.");
+      if (!response.ok) throw new Error(typeof result?.message === "string" ? result.message : "Unable to delete (archive) the product.");
       await refresh();
-      setMessage("Product removed from online and POS sales. Existing inventory and order history were preserved.");
+      setMessage("Product deleted from active sales (archived). Existing inventory and order history were preserved.");
       router.refresh();
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Unable to remove the product from sale.");
+      setMessage(cause instanceof Error ? cause.message : "Unable to delete (archive) the product.");
     } finally {
       setArchiving(false);
     }
@@ -212,7 +212,7 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
                 )}
                 {mode === "admin" && (
                   <button type="button" disabled={archiving} onClick={() => void archiveProduct()} className="inline-flex items-center gap-2 rounded-full border border-red-200 px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-red-700 transition hover:bg-red-50 disabled:opacity-50">
-                    <Archive size={14} /> {archiving ? "Removing…" : "Remove from sale"}
+                    <Trash2 size={14} /> {archiving ? "Deleting…" : "Delete"}
                   </button>
                 )}
               </>

@@ -19,7 +19,7 @@ const whatsappDescriptions: Record<typeof whatsappPermissions[number],string> = 
   WHATSAPP_SALES: "Access the Centre, reply to assigned customers, view their photos and payment status, and resume Kasiwa.",
   WHATSAPP_QUEUE: "Included with WhatsApp Sales: see unassigned conversations and claim them.",
   WHATSAPP_TRANSFER: "Transfer conversations you own to another eligible employee.",
-  WHATSAPP_SUPERVISE: "View team conversations and assignment activity; assign or reassign chats. Includes queue and transfer rights. Does not grant Admin or stock approval rights.",
+  WHATSAPP_SUPERVISE: "View team conversations and assignment activity; assign or reassign chats. Includes queue and transfer rights. For staff assigned to OTC Mall, also grants WhatsApp fulfilment supervision. Does not grant Admin, finance reconciliation or stock approval rights.",
 };
 type StoreLocation = { _id: string; name: string; code: string; active?: boolean };
 type Staff = { _id: string; name: string; email: string; role: Role; permissions?: Permission[]; assignedStore?: StoreLocation | null; status: "ACTIVE" | "SUSPENDED"; lastLoginAt?: string };

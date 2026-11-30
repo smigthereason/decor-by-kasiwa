@@ -153,18 +153,21 @@ export async function POST(request: Request) {
     const price = numberValue(form.get("price"));
     const wholesalePriceText = clean(form.get("wholesalePrice"));
     const wholesaleQuantityText = clean(form.get("wholesaleMinQuantity"));
-    const wholesalePrice = wholesalePriceText ? numberValue(form.get("wholesalePrice")) : 0;
-    const wholesaleMinQuantity = wholesaleQuantityText ? Math.floor(numberValue(form.get("wholesaleMinQuantity"))) : 0;
+    const wholesalePrice = wholesalePriceText ? Number(wholesalePriceText) : 0;
+    const wholesaleMinQuantity = wholesalePrice !== 0 && wholesaleQuantityText ? Number(wholesaleQuantityText) : 0;
     const primaryCategory = clean(form.get("primaryCategory"));
 
     if (!name) return productCreateInvalid('DBK143_NAME_REQUIRED', 'Product name is required.');
     if (!(price > 0)) return productCreateInvalid('DBK143_RETAIL_PRICE', 'Retail price must be greater than zero.');
-    if (wholesalePriceText || wholesaleQuantityText) {
-      if (!(wholesalePrice > 0)) return productCreateInvalid('DBK143_WHOLESALE_PRICE', 'Wholesale price must be greater than zero.');
+    if (wholesalePrice !== 0) {
+      if (!Number.isFinite(wholesalePrice) || !(wholesalePrice > 0)) return productCreateInvalid('DBK143_WHOLESALE_PRICE', 'Wholesale price must be greater than zero.');
       if (wholesalePrice >= price) return productCreateInvalid('DBK143_WHOLESALE_PRICE_ORDER', 'Wholesale price must be lower than the retail price.');
-      if (wholesaleMinQuantity < 2) return productCreateInvalid('DBK143_WHOLESALE_MINIMUM', 'Wholesale minimum quantity is required and must be at least 2.');
+      if (!Number.isSafeInteger(wholesaleMinQuantity) || wholesaleMinQuantity < 2) return productCreateInvalid('DBK143_WHOLESALE_MINIMUM', 'Wholesale minimum quantity is required and must be at least 2.');
     }
     if (!primaryCategory) return productCreateInvalid('DBK143_PRIMARY_CATEGORY', 'Primary category is required.');
+    const categoryExists = await serverClient.fetch<string | null>(
+      `*[_type == "category" && _id == $primaryCategory][0]._id`, { primaryCategory }, { cache: "no-store" });
+    if (!categoryExists) return productCreateInvalid('DBK181_PRIMARY_CATEGORY_INVALID', 'Select an existing primary category.');
 
     if (manager && form.has("storeLocationId") && clean(form.get("storeLocationId")) && clean(form.get("storeLocationId")) !== staff.storeLocationId) {
       return NextResponse.json({ message: "Managers can only create products at their assigned store." }, { status: 403 });

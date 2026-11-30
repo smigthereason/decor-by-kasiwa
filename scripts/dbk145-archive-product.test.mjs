@@ -21,6 +21,8 @@ test("retains registered stock and catalogue identity", () => {
 });
 test("UI calls the archive action rather than the deliberately blocked deletion API", () => {
   assert.match(view, /\/archive`/);
-  assert.match(view, /Remove from sale/);
-  assert.doesNotMatch(view, /function deleteProduct\(|Delete product/);
+  assert.match(view, /archiving \? "Deleting…" : "Delete"/);
+  assert.match(view, /To end a promotional discount instead, cancel and turn off On sale/);
+  assert.match(view, /does not permanently delete stock, orders or history/);
+  assert.doesNotMatch(view, /method: "DELETE"|function deleteProduct\(/);
 });

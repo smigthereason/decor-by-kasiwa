@@ -27,3 +27,12 @@ test('shared responsive styles are wired into both shells and POS',()=>{
 test('wide filters collapse before desktop sidebar leaves insufficient space',()=>{
  for(const name of ['InventoryManagementPage','PosOperationsPage']){const s=read(`components/backoffice/${name}.tsx`);assert.ok(s.includes('xl:grid-cols-3 2xl:grid-cols-['));}assert.ok(read('components/backoffice/PointOfSalePage.tsx').includes('flex-[1_1_140px]'));
 });
+
+// Cancellation is not an application failure when the catalogue provider unmounts.
+test('DBK181 catalogue cancellation is scoped to the unmounted provider',()=>{
+  const code=readFileSync(new URL('../components/root/commerce/CommerceProvider.tsx',import.meta.url),'utf8');
+  assert.match(code,/signal: controller\.signal/);
+  assert.match(code,/if \(cancelled \|\| controller\.signal\.aborted\) return;/);
+  assert.match(code,/cancelled = true;\s*controller\.abort\(\)/);
+  assert.match(code,/setCatalogueError\(/);
+});
