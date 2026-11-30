@@ -19,3 +19,16 @@ export function shiftMonth(yyyyMm:string,offset:number):string {
   const date=new Date(Date.UTC(y,m-1+offset,1));
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}`;
 }
+
+/** Short display for narrow calendar cells; exact values stay in day details. */
+export function compactCalendarAmount(value:number):string {
+  if(!Number.isFinite(value)) return '—';
+  const sign=value<0?'−':''; const n=Math.abs(value);
+  for(const [divisor,suffix] of [[1e12,'T'],[1e9,'B'],[1e6,'M'],[1e3,'k']] as const){
+    if(n>=divisor){const rounded=Math.round(n/divisor*10)/10;
+      if(rounded>=1000 && divisor<1e12) return sign+String(Math.round(n/(divisor*1000)*10)/10)+({k:'M',M:'B',B:'T'}[suffix as 'k'|'M'|'B']);
+      return sign+String(rounded)+suffix;
+    }
+  }
+  return sign+String(Math.round(n));
+}

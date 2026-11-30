@@ -200,6 +200,7 @@ export type SalesReport = {
   posSales: number;
   whatsappSales?: number;
   whatsappStockReview?: number;
+  stockReview?: number;
   manualPayments: number;
   mpesaPayments: number;
   paystackPayments: number;
@@ -440,6 +441,7 @@ export async function getSalesReport(period: "day" | "week" | "month", range: Sa
     onlineSales: channelRevenue((order) => order.salesChannel === "ONLINE"),
     posSales: channelRevenue((order) => order.salesChannel === "POS"),
     whatsappSales: channelRevenue((order) => order.salesChannel === "WHATSAPP"),
+    stockReview: orders.filter(o=>o.stockState==="REVIEW_REQUIRED"||(o.salesChannel==="WHATSAPP"&&o.stockState!=="COMMITTED")).length,
     whatsappStockReview: orders.filter(o=>o.salesChannel==="WHATSAPP"&&o.stockState!=="COMMITTED").length,
     manualPayments: channelMoneyIn((order) => order.paymentProvider === "manual" || order.paymentChannel === "external") + legacyCollections.totalPeriodKES,
     mpesaPayments: channelMoneyIn((order) => order.paymentChannel === "mobile_money"),

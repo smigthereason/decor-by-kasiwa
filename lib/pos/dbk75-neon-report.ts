@@ -8,7 +8,7 @@ import { neon } from '@neondatabase/serverless';
 import { mapDBK62History, type RealNeonOrder } from '@/lib/db/dbk62-pos-mapper';
 import { dbk68Summary, dbk68Kes, type DBK68Order } from '@/lib/db/dbk68-daraja-core';
 import { mapNeonOrder, type NeonOrderRow } from '@/lib/db/dbk65-online-fulfilment-core';
-import { kesMinor, requireCompletePage, withinWindow } from '@/lib/pos/dbk75-report-core';
+import { kesMinor, requireCompletePage, withinWindow, reportStockState } from '@/lib/pos/dbk75-report-core';
 import {readWhatsAppSales,assertWhatsAppDisjoint} from '@/lib/db/dbk161-whatsapp-sales';
 import type { PosHistoryOrder } from '@/lib/pos/operations';
 
@@ -54,11 +54,19 @@ export async function dbk75ReadNeonReport(start:string,end:string,storeId:string
       WHERE o.created_at >= ${start}::timestamptz AND o.created_at <= ${end}::timestamptz
         AND (${storeId}::text IS NULL OR o.store_id=${storeId})
       ORDER BY o.created_at DESC LIMIT ${MAX_ROWS+1}`,
-    sql`SELECT * FROM public.dbk68_daraja_orders
+    sql`SELECT o.*, EXISTS(SELECT 1 FROM public.dbk55_paid_pos_settlements p
+        WHERE p.order_id=o.order_id AND p.payment_provider='daraja' AND p.financial_status='PAID'
+        AND p.provider_payment_id=o.checkout_id AND p.provider_receipt=o.receipt_number
+        AND p.amount_minor=o.amount_minor AND p.currency='KES') AS report_payment_proven
+      FROM public.dbk68_daraja_orders o
       WHERE created_at >= ${start}::timestamptz AND created_at <= ${end}::timestamptz
         AND (${storeId}::text IS NULL OR store_id=${storeId})
       ORDER BY created_at DESC LIMIT ${MAX_ROWS+1}`,
-    sql`SELECT o.order_id,o.order_number,o.reference,o.store_id,o.amount_minor,
+    sql`SELECT EXISTS(SELECT 1 FROM public.dbk55_paid_pos_settlements p
+        WHERE p.order_id=o.order_id AND p.payment_provider='paystack' AND p.financial_status='PAID'
+        AND p.provider_payment_id=o.provider_transaction_id AND p.provider_receipt=o.provider_transaction_id
+        AND p.amount_minor=o.amount_minor AND p.currency='KES') AS report_payment_proven,
+      o.order_id,o.order_number,o.reference,o.store_id,o.amount_minor,
       o.payment_status,o.stock_status,o.provider_transaction_id,o.created_at,o.updated_at,o.paid_at,o.snapshot,
       f.status AS fulfilment_status,f.updated_at AS fulfilment_updated_at,
       f.dispatched_at,f.dispatched_by_name,f.delivered_at
@@ -94,10 +102,10 @@ export async function dbk75ReadNeonReport(start:string,end:string,storeId:string
     if (row.payment_status==='FAILED'||row.payment_status==='INIT_FAILED') failedPayments++;
     else if (row.payment_status!=='PAID') pendingPayments++;
     if (row.payment_status!=='PAID') continue;
-    if (row.stock_status!=='COMMITTED') throw new Error('DBK-75 paid M-Pesa stock review unresolved');
+    const stockState=reportStockState(row.stock_status,raw.report_payment_proven,'M-Pesa');
     orders.push({id:summary.orderId,orderNumber:summary.orderNumber,receiptNumber:summary.receiptNumber,
       customerName:summary.customerName,customerPhone:summary.customerPhone,customerEmail:'',
-      salesChannel:'POS',soldByName:summary.soldByName,soldAt:new Date(row.created_at).toISOString(),paymentStatus:'paid',
+      salesChannel:'POS',stockState,soldByName:summary.soldByName,soldAt:new Date(row.created_at).toISOString(),paymentStatus:'paid',
       paymentChannel:'mobile_money',subtotal:dbk68Kes(row.snapshot.subtotalMinor),
       discountAmount:dbk68Kes(row.snapshot.discountMinor),total:summary.total,amountPaid:summary.amountPaid,
       balanceDue:summary.balanceDue,cashTendered:0,cashChangeDue:0,deliveryFee:summary.deliveryFee,deliveryLocation:summary.deliveryLocation,
@@ -111,10 +119,10 @@ export async function dbk75ReadNeonReport(start:string,end:string,storeId:string
     if (row.payment_status==='INIT_FAILED') failedPayments++;
     else if (row.payment_status==='PENDING') pendingPayments++;
     if (row.payment_status!=='PAID') continue;
-    if (row.stock_status!=='COMMITTED') throw new Error('DBK-75 paid Paystack stock review unresolved');
+    const stockState=reportStockState(row.stock_status,raw.report_payment_proven,'Paystack');
     orders.push({id:order.id,orderNumber:order.orderNumber,receiptNumber:`RCT-${order.orderNumber}`,
       customerName:order.customerName,customerPhone:order.customerPhone,customerEmail:order.customerEmail,
-      salesChannel:'ONLINE',soldByName:'Online Shop',soldAt:new Date(row.created_at).toISOString(),
+      salesChannel:'ONLINE',stockState,soldByName:'Online Shop',soldAt:new Date(row.created_at).toISOString(),
       paymentStatus:'paid',paymentChannel:order.paymentChannel||'',subtotal:order.subtotal,
       discountAmount:0,total:order.total,amountPaid:order.total,balanceDue:0,
       cashTendered:0,cashChangeDue:0,deliveryFee:order.deliveryFee,deliveryLocation:order.deliveryLocation,

@@ -6,6 +6,7 @@ import { formatMoney } from "@/lib/money";
 
 type SalesReport = {
   start: string; end: string; period: "day" | "week" | "month" | "custom";
+  stockReview?: number;
   grossSales: number; discountsAndReturns: number; netSales: number; costOfGoodsSold: number;
   grossProfit: number; operatingExpenses: number; operatingProfit: number;
   expenseBreakdown: Array<{ ledgerAccount: string; label: string; amount: number }>;
@@ -75,7 +76,7 @@ function ReportPanel({ kind, title, description, initial, storeId }: {
   useEffect(() => () => latest.current?.abort(), []);
 
   const overview = kind === "weekly" || kind === "monthly";
-  const current = custom || (overview ? null : initial);
+  const current = error || loading ? null : custom || (overview ? null : initial);
   const allRows = current ? rowsFor(current, kind) : [];
   const rows = allRows.filter((row) => !search.trim() || Object.values(row).some((value) => String(value).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
   const keys = kind === "pnl" ? ["item", "amount"] : kind === "product" ? ["name", "quantity", "revenue"] : kind === "cashier" ? ["name", "orders", "revenue"] : ["period", "orders", "revenue", "delivery", "moneyIn"];
@@ -90,14 +91,14 @@ function ReportPanel({ kind, title, description, initial, storeId }: {
     }
     latest.current?.abort();
     const controller = new AbortController(); latest.current = controller;
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setCustom(null);
     try {
       const query = new URLSearchParams({ period: kind === "monthly" ? "month" : kind === "weekly" ? "week" : "day" });
       if (!useCurrent) { query.set("from", from); query.set("to", to); }
       if (storeId) query.set("store", storeId);
       const response = await fetch(`/api/backoffice/pos/reports?${query}`, { cache: "no-store", signal: controller.signal });
-      const data = await response.json() as { report?: SalesReport; message?: string };
-      if (!response.ok || !data.report) throw new Error(data.message || "Report could not be loaded.");
+      const data = await response.json().catch(()=>({})) as { report?: SalesReport; message?: string };
+      if (!response.ok || !data.report) throw new Error(data.message || `Report could not be loaded (HTTP ${response.status}).`);
       if (!controller.signal.aborted) setCustom(data.report);
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load this report.");
@@ -113,28 +114,30 @@ function ReportPanel({ kind, title, description, initial, storeId }: {
         <ExportButtons title={`${title} – ${current?.start?.slice(0, 10) || "report"} to ${current?.end?.slice(0, 10) || "report"}`} columns={columns} rows={rows} disabled={!current || loading}/>
       </header>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end">
-        <label className="grid gap-1 text-xs font-medium">From<input aria-label={`${title} from`} type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="min-h-10 w-full rounded-lg border hairline bg-white px-3"/></label>
-        <label className="grid gap-1 text-xs font-medium">To<input aria-label={`${title} to`} type="date" value={to} onChange={(event) => setTo(event.target.value)} className="min-h-10 w-full rounded-lg border hairline bg-white px-3"/></label>
+        <label className="grid min-w-0 gap-1 text-xs font-medium">From<input aria-label={`${title} from`} type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="min-h-10 min-w-0 max-w-full w-full rounded-lg border hairline bg-white px-3 text-base sm:text-xs"/></label>
+        <label className="grid min-w-0 gap-1 text-xs font-medium">To<input aria-label={`${title} to`} type="date" value={to} onChange={(event) => setTo(event.target.value)} className="min-h-10 min-w-0 max-w-full w-full rounded-lg border hairline bg-white px-3 text-base sm:text-xs"/></label>
         <button type="button" disabled={loading} onClick={() => void apply()} className="min-h-10 rounded-full bg-[var(--brand-green)] px-4 text-xs font-semibold text-white disabled:opacity-50">{loading ? "Loading…" : "Apply dates"}</button>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <label className="min-w-[180px] flex-1 text-xs font-medium">Search this report
-          <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter visible rows" className="mt-1 min-h-10 w-full rounded-lg border hairline bg-white px-3 font-normal" />
+        <label className="min-w-0 w-full flex-1 basis-[180px] text-xs font-medium">Search this report
+          <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filter visible rows" className="mt-1 min-h-10 min-w-0 w-full rounded-lg border hairline bg-white px-3 text-base sm:text-xs font-normal" />
         </label>
         {overview && <button type="button" disabled={loading} onClick={() => void apply(true)} className="min-h-10 self-end rounded-full border hairline px-4 text-xs font-semibold">Load current {kind === "weekly" ? "week" : "month"}</button>}
         {(custom || from || to || search) && <button type="button" onClick={() => { latest.current?.abort(); setCustom(null); setFrom(""); setTo(""); setSearch(""); setError(""); setLoading(false); }} className="min-h-10 self-end rounded-full border hairline px-4 text-xs font-semibold">Clear</button>}
       </div>
       {current && <p className="mt-3 text-[11px] text-[var(--muted)]">Period: {current.start.slice(0, 10)} – {current.end.slice(0, 10)} · {rows.length} matching rows. Each report has its own date range and exports.</p>}
       {error && <p role="alert" className="mt-3 text-xs text-red-700">{error}</p>}
-      {current ? (
-        <div className="mt-4 overflow-x-auto rounded-xl border hairline">
+      {current && (current.stockReview||0)>0 && <p className="mt-3 text-xs text-amber-800">{current.stockReview} verified paid order(s) awaiting stock posting. Inventory and cost reconciliation remain provisional.</p>}
+      {current ? (<>
+        <div className="mt-4 grid min-w-0 gap-2 md:hidden">{rows.map((row,i)=><dl key={i} className="grid min-w-0 grid-cols-2 gap-2 rounded-xl border hairline p-3">{keys.map((key)=><div key={key} className="min-w-0"><dt className="text-xs text-[var(--muted)]">{captions[key]}</dt><dd className="break-words text-sm font-medium tabular-nums [overflow-wrap:anywhere]">{currencyKeys.has(key)?formatMoney(Number(row[key])):row[key]}</dd></div>)}</dl>)}{!rows.length&&<p className="text-xs text-[var(--muted)]">No matching rows.</p>}</div>
+        <div className="mt-4 hidden min-w-0 overflow-x-auto rounded-xl border hairline md:block">
           <table className="w-full min-w-[430px] text-left text-xs">
             <thead className="bg-[var(--paper-2)]"><tr>{columns.map((column) => <th key={column.key} className="px-3 py-3 font-semibold">{column.label}</th>)}</tr></thead>
             <tbody className="divide-y hairline">{rows.map((row, i) => <tr key={`${i}:${String(row[keys[0]])}`}>{keys.map((key) => <td key={key} className={`px-3 py-3 ${currencyKeys.has(key) ? "tabular-nums" : ""}`}>{currencyKeys.has(key) ? formatMoney(Number(row[key])) : row[key]}</td>)}</tr>)}</tbody>
           </table>
           {!rows.length && <p className="px-4 py-6 text-xs text-[var(--muted)]">No rows match this report&apos;s filters.</p>}
-        </div>
-      ) : <p className="mt-4 rounded-xl border hairline bg-[var(--paper-2)] p-5 text-xs text-[var(--muted)]">Choose a custom date range or load the current {kind === "weekly" ? "week" : "month"} overview.</p>}
+        </div></>
+      ) : !error&&!loading&&<p className="mt-4 rounded-xl border hairline bg-[var(--paper-2)] p-5 text-xs text-[var(--muted)]">Choose a custom date range or load the current {kind === "weekly" ? "week" : "month"} overview.</p>}
       {kind === "pnl" && <p className="mt-3 text-[10px] text-[var(--muted)]">A search only hides displayed lines; it never recalculates financial totals. Exported figures retain the server-calculated ledger amounts.</p>}
     </section>
   );

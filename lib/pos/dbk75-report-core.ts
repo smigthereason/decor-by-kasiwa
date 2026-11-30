@@ -39,3 +39,10 @@ export function withinWindow(date: string | Date | null | undefined, start: stri
   const time = new Date(date).getTime();
   return Number.isFinite(time) && time >= new Date(start).getTime() && time <= new Date(end).getTime();
 }
+
+/** A provider-confirmed financial settlement is not erased by stock review. */
+export function reportStockState(state:unknown, proof:unknown, source:string):'COMMITTED'|'REVIEW_REQUIRED' {
+  if(state==='COMMITTED') return state; // preserve existing validated reporting path
+  if(state==='REVIEW_REQUIRED' && proof===true) return state;
+  throw new Error(`DBK-75 ${source} paid order stock/payment proof unresolved`);
+}
