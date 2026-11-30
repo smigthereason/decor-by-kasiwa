@@ -6,6 +6,7 @@ import { useSession } from "next-auth/react";
 import { ArrowDownToLine, ArrowUpRight, Boxes, ChevronDown, History, PackagePlus, Pencil, Search, Send } from "lucide-react";
 
 import ExportButtons from "@/components/backoffice/ExportButtons";
+import InventoryStockPostingReview from "@/components/backoffice/InventoryStockPostingReview";
 import InventoryOverviewChart from "@/components/backoffice/InventoryOverviewChart";
 import LiveDataState from "@/components/backoffice/LiveDataState";
 import StatusPill from "@/components/backoffice/StatusPill";
@@ -461,6 +462,10 @@ export default function InventoryManagementPage() {
           </div>}
         </div>
       </div>
+
+      {canChangeStock && (role !== "MANAGER" || assignedStoreId) && <div className="px-4 pt-4 sm:px-6 lg:px-8">
+        <InventoryStockPostingReview key={`${role}:${role === "MANAGER" ? assignedStoreId : location}`} storeId={role === "MANAGER" ? assignedStoreId : location === "All" ? "" : location} storeName={role === "MANAGER" ? storeLocations.find(s=>s._id===assignedStoreId)?.name || "Assigned store" : location === "All" ? "All stores" : storeLocations.find(s=>s._id===location)?.name || "Selected store"} />
+      </div>}
 
       {canManage && !hideProcurement && <div className="p-4 pb-0 sm:p-6 sm:pb-0 lg:p-8 lg:pb-0"><InventoryOverviewChart /></div>}
 

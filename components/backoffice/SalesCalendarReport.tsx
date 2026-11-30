@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { calendarMonth, shiftMonth, compactCalendarAmount } from "@/lib/pos/dbk122-calendar-core";
@@ -15,7 +16,7 @@ function currentNairobiMonth() {
   return `${y}-${m}`;
 }
 
-export default function SalesCalendarReport({storeId}:{storeId:string}) {
+export default function SalesCalendarReport({storeId,inventoryHref}:{storeId:string;inventoryHref:string}) {
   const [month,setMonth]=useState(currentNairobiMonth);
   const [report,setReport]=useState<Report|null>(null);
   const [selected,setSelected]=useState<string|null>(null);
@@ -56,7 +57,6 @@ export default function SalesCalendarReport({storeId}:{storeId:string}) {
     {loading?<p role="status" className="mt-4 text-sm">Loading calendar…</p>:
       error?<div className="mt-4 rounded-lg border border-red-300 p-3 text-sm text-red-700"><p role="alert">{error} No financial totals were inferred.</p><button type="button" onClick={()=>setRetry(n=>n+1)} className="mt-2 min-h-10 rounded-lg border px-3 font-semibold">Retry calendar</button></div>:
       report&&<>
-        {(report.stockReview||0)>0&&<p className="mt-3 rounded-lg border border-amber-300 p-3 text-xs text-amber-800">{report.stockReview} verified paid order(s) awaiting stock posting. Revenue is included; inventory and cost reconciliation remain provisional.</p>}
         <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
           <div className="rounded-xl bg-[var(--paper-2)] p-3 text-xs">Revenue <strong className="mt-1 block min-w-0 break-words text-base tabular-nums [overflow-wrap:anywhere]">{formatMoney(report.totalSales)}</strong></div>
           <div className="rounded-xl bg-[var(--paper-2)] p-3 text-xs">Money in <strong className="mt-1 block min-w-0 break-words text-base tabular-nums [overflow-wrap:anywhere]">{formatMoney(report.moneyIn)}</strong></div>
@@ -82,6 +82,7 @@ export default function SalesCalendarReport({storeId}:{storeId:string}) {
           <dl className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">{[["Revenue",selectedDay?.revenue||0],["Money in",selectedDay?.moneyIn||0],["Delivery payable",selectedDay?.deliveryPayables||0]].map(([label,value])=><div key={String(label)} className="min-w-0"><dt className="text-[var(--muted)]">{label}</dt><dd className="break-words font-semibold tabular-nums [overflow-wrap:anywhere]">{formatMoney(Number(value))}</dd></div>)}</dl>
         </div>}
         <p className="mt-3 text-[11px] text-[var(--muted)]">Calendar cells reflect the selected month and store only. Days without records show zero. The report remains unavailable if any financial source fails; no source is silently excluded.</p>
+        {(report.stockReview||0)>0&&<Link href={inventoryHref} className="mt-2 inline-block text-xs text-[var(--muted)] underline">Inventory stock posting review</Link>}
       </>}
   </section>;
 }

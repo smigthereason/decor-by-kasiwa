@@ -127,7 +127,7 @@ function ReportPanel({ kind, title, description, initial, storeId }: {
       </div>
       {current && <p className="mt-3 text-[11px] text-[var(--muted)]">Period: {current.start.slice(0, 10)} – {current.end.slice(0, 10)} · {rows.length} matching rows. Each report has its own date range and exports.</p>}
       {error && <p role="alert" className="mt-3 text-xs text-red-700">{error}</p>}
-      {current && (current.stockReview||0)>0 && <p className="mt-3 text-xs text-amber-800">{current.stockReview} verified paid order(s) awaiting stock posting. Inventory and cost reconciliation remain provisional.</p>}
+      {kind === "pnl" && current && (current.stockReview||0)>0 && <p role="status" className="mt-3 text-xs text-amber-800">Cost of goods sold and profit remain provisional for {current.stockReview} paid order(s) pending inventory reconciliation. See Inventory for stock posting review.</p>}
       {current ? (<>
         <div className="mt-4 grid min-w-0 gap-2 md:hidden">{rows.map((row,i)=><dl key={i} className="grid min-w-0 grid-cols-2 gap-2 rounded-xl border hairline p-3">{keys.map((key)=><div key={key} className="min-w-0"><dt className="text-xs text-[var(--muted)]">{captions[key]}</dt><dd className="break-words text-sm font-medium tabular-nums [overflow-wrap:anywhere]">{currencyKeys.has(key)?formatMoney(Number(row[key])):row[key]}</dd></div>)}</dl>)}{!rows.length&&<p className="text-xs text-[var(--muted)]">No matching rows.</p>}</div>
         <div className="mt-4 hidden min-w-0 overflow-x-auto rounded-xl border hairline md:block">
