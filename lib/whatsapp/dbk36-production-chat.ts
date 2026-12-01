@@ -5,7 +5,7 @@ import {getStoreProducts} from '@/sanity/lib/catalog';
 import {promotionCacheKey} from '../dbk164-promotion-server';
 import {whatsappPromotionPrice,type PriceableProduct} from '../product-pricing';
 import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
-  confirmProductionPickup,cancelProductionQuote,reviewCustomerPayment,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
+  confirmProductionPickup,cancelProductionQuote,reviewCustomerPayment,abandonUnidentifiedCheckout,abandonedCustomerPayment,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
 import {cleanError} from './dbk36-production-core';
 import {explicitPaperSizes,relevantProducts,exactCatalogueIdentity,catalogueSku,shoppingBudget,budgetProducts,productImage,naturalCommand,contextualRequest,resolveShoppingProduct,selectVariant,purchaseFollowup,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
@@ -136,7 +136,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const checkoutWords=!visual&&(wantsCheckout(text)||/^(?:the one|items?|products?|everything) (?:on|in) my cart[.!?]*$/i.test(text));
   const purchaseWords=!visual&&wantsSelectedPurchase(text);
   let cmd=visual?'VISUAL':checkoutWords?'CHECKOUT':checkoutIntent(text,waId)||naturalCommand(text);
-  if(!visual&&/^(?:please )?(?:cancel|stop|clear) (?:my |the |old |pending |previous )*(?:payment|transaction|stk(?: push)?)(?: please)?[.!]*$/i.test(text))cmd='CANCEL PAYMENT';
+  if(!visual&&/^(?:please )?(?:i (?:want|need) to )?(?:cancel|cancle|canel|stop|clear|reset) (?:my |the |old |pending |past |previous )*(?:payments?|transaction|stk(?: push)?)(?: please)?[.!]*$/i.test(text))cmd='CANCEL PAYMENT';
   // Normal language never bypasses the existing quote > pickup > PAY checks.
   // Only explicit requests for a new payment prompt map to PAY.
   if(/^(PLEASE )?(SEND (ME )?(AN? )?)?(M-PESA|MPESA|STK) PUSH( NOW)?$/.test(cmd)||
@@ -169,7 +169,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   let previousSupport=false;
   // Keep an unresolved staff review visible without forcing later product photos
   // into support once a customer explicitly starts shopping again.
-  if(conversation[0]?.staff_review_reason==='Existing order support'&&(visual||supportFollowup(originalText))){
+  if(conversation[0]?.staff_review_reason==='Existing order support'&&visual?.documentType!=='personal_photo'&&(visual||supportFollowup(originalText))){
     try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
       const previous=String(rows[0]?.message_text||'');
       previousSupport=!previous||/^(?:I found your order |I can help with your existing order|I found more than one order linked|I couldn’t verify the order against|I’ve flagged your existing order enquiry)/.test(previous);
@@ -201,6 +201,14 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const progress=paid?(o.stock_status!=='COMMITTED'?'Our team needs to verify stock before dispatch.':Object.prototype.hasOwnProperty.call(statuses,state)?statuses[state]:'Our team will confirm the latest fulfilment update.'):'Our records do not confirm a completed payment yet. Our team will verify it; please don’t pay again until confirmed.';
       return reply(`I found your order ${ref}. ${paid?'Your payment of '+money(Number(o.amount_minor)/100)+' is recorded as received. ':''}${progress} I’ve flagged your enquiry for our sales team if you need a further update.`);
     }catch{console.warn('DBK183H_ORDER_SUPPORT_UNAVAILABLE');return reply(fallback);}
+  }
+  if(visual?.documentType==='personal_photo'){
+    await flagReview('Portrait enquiry');
+    return reply('Lovely photo 😊 Did you want a portrait made from this image? We can help with A3, A2 or other available portrait sizes. Tell me your preferred size and quantity, or ask our sales team for help.');
+  }
+  if(!visual&&conversation[0]?.staff_review_reason==='Portrait enquiry'&&/^(?:size\s+)?a\s*[0-6](?:\s+please)?[.!]*$/i.test(text)){
+    const recent=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
+    if(/portrait made from this image/i.test(String(recent[0]?.message_text||''))){text=`${text.match(/a\s*[0-6]/i)![0].replace(/\s/g,'').toUpperCase()} portrait`;cmd='SEARCH '+text.toUpperCase();}
   }
   if(!visual&&/^(?:continue shopping|add another item|shop more)$/i.test(text)){
     // A navigation action, not a request to duplicate the previously added item.
@@ -249,38 +257,56 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   // Payment status reads durable state only. Do not turn a status request into
   // provider polling or an STK. A draft cancellation cannot cancel a submitted payment.
+  // Only clear payment-related review if every submitted attempt is terminal.
+  // Keep other support requests and abandoned uncertain attempts visible to staff.
+  const clearResolvedPaymentReview=async()=>{
+    try{await db`UPDATE public.dbk36_wa_conversations c SET staff_review_reason=NULL,updated_at=now()
+      WHERE c.wa_id=${waId} AND c.staff_review_reason='Payment initiation'
+      AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders p
+        WHERE p.wa_id=c.wa_id AND p.status IN ('starting','prompt_sent','review_required'))`;}
+    catch{console.warn('DBK183I_PAYMENT_REVIEW_CLEAR_FAILED');}
+  };
+  const unpaidCheckoutCancelled=async()=>{
+    await clearDelivery();
+    await clearResolvedPaymentReview();
+    return reply('Your unpaid checkout is cancelled. Your cart is unchanged. You can continue shopping, clear your cart or check out again.');
+  };
   const paymentStatus=async():Promise<Answer>=>{
     if(bsuidOnly)return reply('Payment status requires phone verification. Our team can assist.');
     const o=await productionCustomerOrder(waId);
-    if(!o)return reply('No payment order found. You can place a new order.');
+    if(!o){const old=await abandonedCustomerPayment(waId).catch(()=>null);return reply(old?`Your earlier checkout ${old.reference} (${money(Number(old.amount_kes))}) was abandoned. Its payment is still under review. You can shop for a different order.`:'No payment order found. You can place a new order.');}
     const status=String(o.status),ref=String(o.reference),amount=money(Number(o.amount_kes));
     if(status==='paid')return reply(`Payment of ${amount} for ${ref} has been verified. Our team will handle fulfilment.`);
     if(['starting','prompt_sent','review_required'].includes(status)){
       await flagReview('Payment initiation');
-      return reply(`Payment for ${ref} (${amount}) is awaiting confirmation. Please do not pay again until we verify it. I’ve flagged it for our team. Clearing your cart does not cancel this payment. Reply CANCEL PAYMENT to request a status check.`);
+      return reply(`Payment for ${ref} (${amount}) is awaiting confirmation. Please do not pay again until we verify it. I’ve flagged it for our team. Clearing your cart does not cancel this payment. Reply CANCEL PAYMENT to cancel the checkout or check whether it can be released.`);
     }
     if(status==='quoted'){
       if(new Date(String(o.expires_at)).getTime()<=Date.now()){await cancelProductionQuote(waId);return reply(`Unpaid quote ${ref} has expired and is cancelled. You can place a new order.`);}
       return reply(`Order ${ref} (${amount}) is an unpaid quote. No payment prompt has been sent for this quote. Reply CANCEL CHECKOUT to cancel it or continue checkout.`);
     }
-    if(status==='failed'||status==='cancelled')return reply(`Order ${ref} is ${status}. You can review your cart and place a new order. No new payment has been requested.`);
+    if(status==='failed'||status==='cancelled'){await clearResolvedPaymentReview();return reply('Your last payment attempt did not go through. You have no outstanding payment for that checkout. You can place a new order or retry checkout.');}
     return reply(`Payment for ${ref} requires staff review. Please do not pay again.`);
   };
-  if(!visual&&(cmd==='PAYMENT STATUS'||cmd==='MY ORDERS'||paymentStatusIntent(text)||(/^check it for me[.!]?$/i.test(text)&&(await previousReply()).startsWith('Payment for '))))return paymentStatus();
-  if(!visual&&cmd==='CANCEL PAYMENT'){
+  if(!visual&&cmd!=='CANCEL PAYMENT'&&cmd!=='CANCEL CHECKOUT'&&(cmd==='PAYMENT STATUS'||cmd==='MY ORDERS'||paymentStatusIntent(text)||(/^check it for me[.!]?$/i.test(text)&&(await previousReply()).startsWith('Payment for '))))return paymentStatus();
+  if(!visual&&(cmd==='CANCEL PAYMENT'||cmd==='CANCEL CHECKOUT')){
     const current=await productionCustomerOrder(waId);
-    if(current?.status==='quoted'&&await cancelProductionQuote(waId))return reply('Unpaid quote cancelled. Your cart is unchanged.');
+    // Already failed/cancelled (or never submitted): no further provider or staff check.
+    if(current?.status==='failed'||current?.status==='cancelled')return unpaidCheckoutCancelled();
+    if(!current){await clearDelivery();await clearResolvedPaymentReview();return reply('There is no active checkout to cancel. You can continue shopping or start a new order.');}
+    if(current.status==='paid')return reply(`Payment for ${current.reference} has already been verified. I can’t cancel a completed payment here. You can start a new order or ask our team for help.`);
+    if(current.status==='quoted'&&await cancelProductionQuote(waId))return unpaidCheckoutCancelled();
     const outcome=await reviewCustomerPayment(waId).catch(()=>({state:'REVIEW_REQUIRED'}));
-    if(outcome.state==='PROVIDER_DECLINED')return reply('Safaricom confirmed the earlier payment failed or was cancelled. You can place a new order. Your cart is unchanged.');
+    if(outcome.state==='PROVIDER_DECLINED')return unpaidCheckoutCancelled();
+    if(outcome.state==='NO_ACTIVE_PAYMENT')return paymentStatus();
+    if(current?.status==='review_required'&&outcome.state==='REVIEW_REQUIRED'&&await abandonUnidentifiedCheckout(waId,String(current.reference)).catch(()=>false)){
+      await flagReview('Payment initiation');
+      return reply(`Your old checkout ${current.reference} has been abandoned. We still need to verify its ${money(Number(current.amount_kes))} payment, so please do not repay that order. You can clear your cart or shop for a different order now. No new payment has been requested.`);
+    }
     if(['starting','prompt_sent','review_required'].includes(String(current?.status))&&!['PAID','ALREADY_PAID'].includes(outcome.state)){
       await flagReview('Payment initiation');
       return reply(`The earlier payment ${current?.reference} (${money(Number(current?.amount_kes))}) is not yet confirmed as cancelled. If the M-PESA prompt is still on your phone, you can cancel it there. Our team will verify the status. You can keep shopping or clear your cart, but please don’t pay again yet.`);
     }
-    return paymentStatus();
-  }
-  if(!visual&&cmd==='CANCEL CHECKOUT'){
-    await clearDelivery();
-    if(await cancelProductionQuote(waId))return reply('Unpaid quote cancelled. Your cart is unchanged.');
     return paymentStatus();
   }
   let basketAction=!visual?cartIntent(text):null;
@@ -921,6 +947,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
 
   }catch(e){
     const code=cleanError(e);
+    if(code.includes('ABANDONED_CART_REVIEW_REQUIRED'))return reply('This basket matches your earlier unresolved payment. Our team must verify it before you pay for the same items again. You can shop for a different order.');
     if(code.includes('ACTIVE_QUOTE_MISMATCH')){await cancelProductionQuote(waId);return reply('Your cart or promotion price has changed since the earlier quote. Please review your cart and place the order again. No new payment has been requested.');}
     if(code==='DARAJA_AUTH_NOT_READY_NO_STK'){await flagReview('Payment initiation');return reply('M-PESA is temporarily unavailable. No payment prompt was sent for this attempt. Your order is saved; you can ask me to send the prompt again when ready.');}
     if(code.includes('OUTCOME_UNCERTAIN')||code.includes('ALREADY_IN_PROGRESS')){await flagReview('Payment initiation');return reply('I couldn’t confirm whether M-PESA received the request. I’ve flagged this for our team. Please do not pay again until we verify it. You can still ask me about other products.');}

@@ -92,7 +92,7 @@ export async function createProductionCheckout(raw:unknown){
     SET status='cancelled',last_error_code='QUOTE_EXPIRED',updated_at=now()
     WHERE wa_id=${input.waId} AND status='quoted' AND expires_at<=now()`;
   const existing=await sql`SELECT reference,status,amount_kes,cart_snapshot FROM public.dbk36_wa_prod_payment_orders
-    WHERE wa_id=${input.waId} AND status IN ('quoted','starting','prompt_sent','review_required')
+    WHERE wa_id=${input.waId} AND checkout_abandoned_at IS NULL AND status IN ('quoted','starting','prompt_sent','review_required')
     ORDER BY CASE WHEN status IN ('starting','prompt_sent','review_required') THEN 0 ELSE 1 END,created_at DESC LIMIT 1`;
   if(existing.length){
     const previous=existing[0];
@@ -102,6 +102,12 @@ export async function createProductionCheckout(raw:unknown){
     }
     return {reference:previous.reference,status:previous.status,amountKes:previous.amount_kes,existing:true};
   }
+  const unresolved=await sql`SELECT reference FROM public.dbk36_wa_prod_payment_orders old
+    WHERE old.wa_id=${input.waId} AND old.checkout_abandoned_at IS NOT NULL AND old.status='review_required'
+    AND (SELECT jsonb_agg(jsonb_build_array(x->>'productId',coalesce(x->>'variantId',''),x->>'quantity') ORDER BY x->>'productId',coalesce(x->>'variantId',''),x->>'quantity') FROM jsonb_array_elements(old.cart_snapshot) x)
+      = (SELECT jsonb_agg(jsonb_build_array(x->>'productId',coalesce(x->>'variantId',''),x->>'quantity') ORDER BY x->>'productId',coalesce(x->>'variantId',''),x->>'quantity') FROM jsonb_array_elements(${JSON.stringify(input.cart)}::jsonb) x)
+    LIMIT 1`;
+  if(unresolved.length)throw new Error('ABANDONED_CART_REVIEW_REQUIRED');
   const rows=await sql`INSERT INTO public.dbk36_wa_prod_payment_orders
     (reference,wa_id,amount_kes,cart_snapshot,status)
     VALUES(${input.reference},${input.waId},${input.amountKes},${JSON.stringify(input.cart)}::jsonb,'quoted')
@@ -114,7 +120,7 @@ export async function productionCustomerOrder(waId:string){
   const sql=db();
   const rows=await sql`SELECT reference,status,amount_kes,expires_at,pickup_confirmed_at,
     receipt,stock_state,cart_snapshot,payer_phone FROM public.dbk36_wa_prod_payment_orders
-    WHERE wa_id=${waId} ORDER BY CASE WHEN status IN ('starting','prompt_sent','review_required') THEN 0 ELSE 1 END,created_at DESC LIMIT 1`;
+    WHERE wa_id=${waId} AND checkout_abandoned_at IS NULL ORDER BY CASE WHEN status IN ('starting','prompt_sent','review_required') THEN 0 ELSE 1 END,created_at DESC LIMIT 1`;
   return rows[0]||null;
 }
 export async function confirmProductionPickup(waId:string){
@@ -143,9 +149,37 @@ export async function reviewCustomerPayment(waId:string){
   if(!/^254(?:7|1)\d{8}$/.test(waId))throw new Error('PHONE_INVALID');
   const sql=db();
   const rows=await sql`SELECT checkout_id FROM public.dbk36_wa_prod_payment_orders
-    WHERE wa_id=${waId} AND status IN ('starting','prompt_sent','review_required') ORDER BY created_at DESC LIMIT 1`;
+    WHERE wa_id=${waId} AND checkout_abandoned_at IS NULL AND status IN ('starting','prompt_sent','review_required') ORDER BY created_at DESC LIMIT 1`;
+  if(!rows.length)return {state:'NO_ACTIVE_PAYMENT'};
   const checkoutId=rows[0]?.checkout_id;
   return typeof checkoutId==='string'&&CALLBACK_ID.test(checkoutId)?reconcileProductionCheckout(checkoutId):{state:'REVIEW_REQUIRED'};
+}
+/** Explicitly abandon an aged checkout, NOT its financial outcome. No provider
+ * identifiers means settlement cannot be proven. Keep the immutable snapshot,
+ * review_required status and audit; release only the shopping/active-order lock.
+ * A recent or identifiable submission must follow normal provider reconciliation. */
+export async function abandonUnidentifiedCheckout(waId:string,reference:string){
+  if(!/^254[17]\d{8}$/.test(waId)||!PROD_REF.test(reference))throw new Error('ABANDON_REQUEST_INVALID');
+  const sql=db();
+  const rows=await sql`WITH abandoned AS (
+    UPDATE public.dbk36_wa_prod_payment_orders SET checkout_abandoned_at=now()
+    WHERE wa_id=${waId} AND reference=${reference} AND status='review_required'
+      AND last_error_code='STK_INITIATION_OUTCOME_UNCERTAIN' AND checkout_abandoned_at IS NULL
+      AND checkout_id IS NULL AND merchant_id IS NULL AND receipt IS NULL AND paid_at IS NULL
+      AND updated_at<now()-interval '24 hours'
+    RETURNING reference
+  ), audit AS (INSERT INTO public.dbk36_wa_prod_payment_audit(reference,event_code)
+    SELECT reference,'CUSTOMER_ABANDONED_UNCERTAIN_CHECKOUT' FROM abandoned RETURNING reference)
+  SELECT reference FROM audit`;
+  return rows.length===1;
+}
+export async function abandonedCustomerPayment(waId:string){
+  if(!/^254[17]\d{8}$/.test(waId))return null;
+  const sql=db();
+  const rows=await sql`SELECT reference,amount_kes FROM public.dbk36_wa_prod_payment_orders
+    WHERE wa_id=${waId} AND checkout_abandoned_at IS NOT NULL AND status='review_required'
+    ORDER BY checkout_abandoned_at DESC LIMIT 1`;
+  return rows[0]||null;
 }
 /** PAY requires independently confirmed pickup and a fresh stock/price check.
  * The DB transition to starting occurs before calling Daraja; any uncertainty
@@ -193,7 +227,7 @@ export async function payProductionCheckout(waId:string,expected?:{reference:str
     AND coalesce(payer_phone,wa_id)=${payer} AND amount_kes=${amount}
     AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders recent
       WHERE recent.reference<>${reference} AND (coalesce(recent.payer_phone,recent.wa_id)=${payer} OR recent.wa_id=${waId})
-      AND recent.status IN ('starting','prompt_sent','review_required','paid','failed')
+      AND recent.status IN ('starting','prompt_sent','review_required','paid')
       AND recent.updated_at>now()-interval '60 seconds')
     RETURNING reference`;
   if(claims.length!==1)throw new Error('PAYMENT_ALREADY_IN_PROGRESS_NO_RETRY');
@@ -257,6 +291,15 @@ export async function reconcileProductionCheckout(checkoutId:string){
       const changed=await sql`UPDATE public.dbk36_wa_prod_payment_orders
         SET status='failed',last_error_code='DARAJA_DECLINED',updated_at=now()
         WHERE reference=${order.reference} AND status IN ('prompt_sent','review_required') AND checkout_id=${checkoutId} AND merchant_id=${order.merchant_id} RETURNING reference`;
+      if(changed.length===1){
+        // A provider-confirmed unpaid attempt is terminal, not a support blocker.
+        // Do not clear unrelated support or another genuinely unresolved payment.
+        try{await sql`UPDATE public.dbk36_wa_conversations c SET staff_review_reason=NULL,updated_at=now()
+          WHERE c.wa_id=${order.wa_id} AND c.staff_review_reason='Payment initiation'
+          AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders p
+            WHERE p.wa_id=c.wa_id AND p.status IN ('starting','prompt_sent','review_required'))`;}
+        catch{console.warn('DBK183I_PAYMENT_REVIEW_CLEAR_FAILED',order.reference);}
+      }
       return {state:changed.length===1?'PROVIDER_DECLINED':'STATE_CHANGED'};
     }
     return {state:'PROVIDER_CONFIRMATION_PENDING'};

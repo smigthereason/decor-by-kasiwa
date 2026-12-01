@@ -63,6 +63,19 @@ export default function AdminCustomerDetailPage() {
       (item) => item.id === id,
     );
 
+  const [locations,setLocations]=useState<Array<{_id:string;name:string}>>([]);
+  const [assignedStoreId,setAssignedStoreId]=useState("");
+  const [locationError,setLocationError]=useState("");
+  const [locationsLoading,setLocationsLoading]=useState(true);
+  useEffect(()=>{
+    let active=true;
+    setLocationsLoading(true);setLocationError("");setAssignedStoreId("");
+    void fetch(`/api/backoffice/customers/${encodeURIComponent(id)}`,{cache:"no-store"}).then(async r=>{
+      const result=await r.json();if(!r.ok)throw Error(result.message||"Unable to load store locations.");
+      if(active){setLocations(result.locations||[]);setAssignedStoreId(result.assignedStoreId||"");}
+    }).catch(e=>{if(active)setLocationError(e instanceof Error?e.message:"Unable to load locations.");}).finally(()=>{if(active)setLocationsLoading(false);});
+    return ()=>{active=false;};
+  },[id]);
   const [form, setForm] =
     useState<FormState | null>(
       null,
@@ -159,6 +172,10 @@ export default function AdminCustomerDetailPage() {
       status: form.status,
     };
 
+    if (form.role === "STORE_STAFF" || form.role === "MANAGER") {
+      if (locationsLoading || !locations.some(l=>l._id===assignedStoreId)) {setSaveError("Select an active store/location before saving this staff role.");return;}
+      payload.assignedStoreId=assignedStoreId;
+    }
     setSaving(true);
     setMessage("");
     setSaveError("");
@@ -505,6 +522,14 @@ export default function AdminCustomerDetailPage() {
                 </span>
 </label>
 
+              {(form.role === "STORE_STAFF" || form.role === "MANAGER") && <label className="grid gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">
+                Assigned store / location
+                <select required disabled={locationsLoading} value={assignedStoreId} onChange={event=>setAssignedStoreId(event.target.value)} className="rounded-lg border hairline bg-[var(--paper)] px-3 py-2.5 text-sm font-normal normal-case tracking-normal text-[var(--ink)]">
+                  <option value="">{locationsLoading?"Loading locations…":"Choose an active store"}</option>
+                  {locations.map(location=><option key={location._id} value={location._id}>{location.name}</option>)}
+                </select>
+                <span className="font-normal normal-case tracking-normal">{locationError||"Required for sales and manager roles. Configure additional rights in Staff after saving. The existing email and login are retained."}</span>
+              </label>}
               {/* STATUS */}
 
               <label className="grid gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]">

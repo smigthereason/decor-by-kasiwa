@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { AlertTriangle, ArrowUpRight, Boxes, ClipboardList, PackageCheck, SearchCheck, Truck } from "lucide-react";
 
+import MySalesStatistics from "@/components/backoffice/MySalesStatistics";
 import LiveDataState from "@/components/backoffice/LiveDataState";
 import MetricCard from "@/components/backoffice/MetricCard";
 import StatusPill from "@/components/backoffice/StatusPill";
@@ -56,6 +57,7 @@ export default function StoreOverviewPage() {
           <MetricCard index="03" label="Open restock alerts" value={String(openRestock)} detail="Stock alerts still awaiting management resolution." icon={AlertTriangle} />
         </section>
 
+        <div className="p-4 sm:p-6 lg:p-8"><MySalesStatistics/></div>
         <section className="p-4 sm:p-6 lg:p-8">
           <div className="rounded-xl border hairline bg-[var(--paper)] p-5 sm:p-6">
             <div className="mb-4 flex items-center justify-between gap-4">

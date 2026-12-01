@@ -8,6 +8,19 @@ const roles: CustomerRole[] = ["CUSTOMER", "STORE_STAFF", "PRODUCTION_STAFF", "P
 const statuses: CustomerStatus[] = ["ACTIVE", "SUSPENDED"];
 const clean = (value: unknown) => (typeof value === "string" ? value.trim() : undefined);
 
+export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
+  const staff = await getApiStaff(["ADMIN"]);
+  if (!staff.ok) return NextResponse.json({ message: "Access denied." }, { status: staff.status });
+  const { id } = await context.params;
+  const customerId = decodeURIComponent(id).replace(/^drafts\./, "");
+  const [customer, locations] = await Promise.all([
+    serverClient.fetch<{ _id: string; assignedStoreId?: string } | null>(`*[_type == "customerUser" && _id == $id][0]{_id,"assignedStoreId":assignedStore._ref}`, { id: customerId }, {cache:"no-store"}),
+    serverClient.fetch<Array<{_id:string;name:string}>>(`*[_type == "storeLocation" && active != false] | order(name asc){_id,name}`, {}, {cache:"no-store"}),
+  ]);
+  if (!customer) return NextResponse.json({message:"Customer not found."},{status:404});
+  return NextResponse.json({assignedStoreId:customer.assignedStoreId || "",locations},{headers:{"Cache-Control":"private, no-store"}});
+}
+
 export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   const staff = await getApiStaff(["ADMIN"]);
   if (!staff.ok) return NextResponse.json({ message: "Access denied." }, { status: staff.status });
@@ -33,9 +46,11 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     { id: customerId },
   );
   if (!existing) return NextResponse.json({ message: "Customer not found." }, { status: 404 });
-  if ((role === "MANAGER" || role === "STORE_STAFF") && !existing.assignedStoreId) {
+  const assignedStoreId = clean(body.assignedStoreId);
+  const effectiveStoreId = assignedStoreId === undefined ? existing.assignedStoreId : assignedStoreId;
+  if ((role === "MANAGER" || role === "STORE_STAFF") && !effectiveStoreId) {
     return NextResponse.json(
-      { message: `Assign this account to a store under Staff before using the ${role === "MANAGER" ? "Manager" : "Sales Staff"} role.` },
+      { message: `Select a store/location before using the ${role === "MANAGER" ? "Manager" : "Sales Staff"} role.` },
       { status: 400 },
     );
   }
@@ -44,7 +59,14 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
   for (const key of ["name", "phone", "address1", "address2", "city", "region", "country"] as const) {
     if (key in body) set[key] = clean(body[key]) || "";
   }
+  if (assignedStoreId !== undefined || role === "MANAGER" || role === "STORE_STAFF") {
+    if (!effectiveStoreId) return NextResponse.json({message:"Select an active store/location."},{status:400});
+    const location = await serverClient.fetch<{_id:string}|null>(`*[_type == "storeLocation" && _id == $id && active != false][0]{_id}`, {id:effectiveStoreId}, {cache:"no-store"});
+    if (!location) return NextResponse.json({message:"Select an active store/location."},{status:400});
+    set.assignedStore = {_type:"reference",_ref:location._id};
+  }
   if (role) set.role = role;
+  if (role === "CUSTOMER") set.permissions = [];
   if (status) set.status = status;
 
   await serverClient.patch(customerId).set(set).commit();

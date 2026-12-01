@@ -6,6 +6,7 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Check, LoaderCircle, MessageSquareText, Plus, Settings, Trash2, Truck, UserRound } from "lucide-react";
 
 import { DEFAULT_DELIVERY_ZONES, type DeliveryZone } from "@/lib/shipping";
+import MySalesStatistics from "@/components/backoffice/MySalesStatistics";
 import PasswordSettingsForm from "@/components/root/account/PasswordSettingsForm";
 
 type Profile = {
@@ -183,6 +184,7 @@ export default function StaffSettingsPage({ manageDelivery = false }: { manageDe
           </form>}
         </section>
 
+        <MySalesStatistics />
         <PasswordSettingsForm />
 
         {manageDelivery && (
