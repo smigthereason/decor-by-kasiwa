@@ -5,8 +5,9 @@ import worker from '../production-worker/dbk36-prod-worker.mjs';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const url='https://dbk36-whatsapp-production.victor-dmaina.workers.dev';
 const env={DBK36_PRODUCTION_WORKER:'YES',DBK36_STAGING_WORKER:'NO',
- DBK36_PRODUCTION_BACKEND_ORIGIN:'https://decorbykasiwa.co.ke',
- DBK36_PRODUCTION_META_ENABLED:'NO',DBK36_PRODUCTION_MPESA_CALLBACK_ENABLED:'NO',
+ DBK36_PRODUCTION_BACKEND_ORIGIN:'https://www.decorbykasiwa.co.ke',
+ DBK36_PRODUCTION_META_ENABLED:'NO',DBK36_PRODUCTION_YCLOUD_ENABLED:'NO',
+ DBK36_PRODUCTION_MPESA_CALLBACK_ENABLED:'NO',
  DBK36_WA_PRODUCTION_BRIDGE_SECRET:'a'.repeat(64)};
 async function call(path,method='GET',headers={},body){return worker.fetch(new Request(url+path,{method,headers,body}),env)}
 test('dedicated production Worker is installed but both public gates are closed',async()=>{
