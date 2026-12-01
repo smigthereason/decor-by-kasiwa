@@ -137,6 +137,16 @@ export async function cancelProductionQuote(waId:string){
     RETURNING reference`;
   return updated.length>0;
 }
+/** Customer cancellation requests can only reconcile provider-confirmed outcomes.
+ * Never release a submitted/uncertain payment from customer text alone. */
+export async function reviewCustomerPayment(waId:string){
+  if(!/^254(?:7|1)\d{8}$/.test(waId))throw new Error('PHONE_INVALID');
+  const sql=db();
+  const rows=await sql`SELECT checkout_id FROM public.dbk36_wa_prod_payment_orders
+    WHERE wa_id=${waId} AND status IN ('starting','prompt_sent','review_required') ORDER BY created_at DESC LIMIT 1`;
+  const checkoutId=rows[0]?.checkout_id;
+  return typeof checkoutId==='string'&&CALLBACK_ID.test(checkoutId)?reconcileProductionCheckout(checkoutId):{state:'REVIEW_REQUIRED'};
+}
 /** PAY requires independently confirmed pickup and a fresh stock/price check.
  * The DB transition to starting occurs before calling Daraja; any uncertainty
  * locks the attempt for staff reconciliation and MUST NOT initiate a second STK.

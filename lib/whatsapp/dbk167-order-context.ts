@@ -7,6 +7,8 @@ import type { DeliveryZone } from '../shipping';
 export function namedOrderRequest(text: string): {query: string; quantity?: number} | null {
   const t = text.trim().replace(/[’‘]/g, "'");
   if (t.includes('?') || /\b(?:don't|dont|do not|not|cancel|remove|instead|if|how|can you|could you)\b/i.test(t)) return null;
+  const paperOrder=/^i (?:need|want) (\d{1,2})\s+([ab][0-9]\s+(?:board\s+)?portraits?)[.!]*$/i.exec(t);
+  if(paperOrder)return {query:cleanProductQuery(paperOrder[2]),quantity:Number(paperOrder[1])};
   const m = /^(?:please\s+)?(?:(?:i (?:want|would like|need) to |i'd like to )?(?:place|make) (?:an? |my |the )?order for|i (?:want|would like|need) to (?:buy|order|purchase)|i'd like to (?:buy|order|purchase)|nataka kuagiza)\s+([\s\S]+)$/i.exec(t);
   if (!m) return null;
   const raw = m[1].trim();

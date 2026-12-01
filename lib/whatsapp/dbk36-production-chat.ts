@@ -5,9 +5,9 @@ import {getStoreProducts} from '@/sanity/lib/catalog';
 import {promotionCacheKey} from '../dbk164-promotion-server';
 import {whatsappPromotionPrice,type PriceableProduct} from '../product-pricing';
 import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
-  confirmProductionPickup,cancelProductionQuote,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
+  confirmProductionPickup,cancelProductionQuote,reviewCustomerPayment,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
 import {cleanError} from './dbk36-production-core';
-import {explicitPaperSizes,relevantProducts,catalogueSku,shoppingBudget,budgetProducts,productImage,naturalCommand,contextualRequest,resolveShoppingProduct,selectVariant,purchaseFollowup,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
+import {explicitPaperSizes,relevantProducts,exactCatalogueIdentity,catalogueSku,shoppingBudget,budgetProducts,productImage,naturalCommand,contextualRequest,resolveShoppingProduct,selectVariant,purchaseFollowup,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
 import {checkoutIntent,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
 import {getPublishedKnowledge} from './dbk155-knowledge';
@@ -15,7 +15,9 @@ import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayP
 import {namedOrderRequest,namedOrderCandidates,parseDeliveryContext,deliveryMethod} from './dbk167-order-context';
 import {cartIntent,cartTarget,CART_CHOICE,paymentStatusIntent,glueSearchPage} from './dbk176-cart-intent';
 import {compareCataloguePhotos,type VisualLookup} from './dbk166-inbound-media';
-import {wantsHuman,frustratedAutomation,wholesaleEnquiry,pointerOnly,NO_MATCH,previousMiss,cleanProductQuery,groupedMatches,visualCatalogueMatches,websiteRequest,wholesaleGroupRequest,reviewFollowup,browseCategory,browseCandidates,browseInStock,parseBrowseContext,moreProducts,browseFollowup,colourRequest,browseSearchText,browseWebsite,type BrowseContext} from './dbk166-sales-recovery';
+import {wantsHuman,frustratedAutomation,wholesaleEnquiry,pointerOnly,NO_MATCH,previousMiss,cleanProductQuery,groupedMatches,visualCatalogueMatches,websiteRequest,wholesaleGroupRequest,reviewFollowup,browseCategory,browseCandidates,browseInStock,parseBrowseContext,moreProducts,browseFollowup,colourRequest,browseSearchText,browseWebsite,discoveryCandidates,type BrowseContext} from './dbk166-sales-recovery';
+
+import {searchPublicStorefront} from './dbk183g-catalogue-tools';
 
 /** Native production-Neon WhatsApp chat. It deliberately does NOT import
  * staging browse-flow, cart-store, processor, or staging database helpers. */
@@ -49,7 +51,7 @@ export function catalogueItem(raw:unknown):SaleItem|null{
     variants:r.variants===true||rawOptions.length>0,
     description:typeof r.description==='string'?r.description.slice(0,1200):undefined,
     category:typeof r.category==='string'?r.category.slice(0,120):undefined,
-    searchTags:(Array.isArray(r.searchTags)?r.searchTags:Array.isArray(r.categories)?r.categories:[]).flatMap(v=>{const label=typeof v==='string'?v:v&&typeof v==='object'?String((v as Record<string,unknown>).label||(v as Record<string,unknown>).title||''):'';return label?[label.slice(0,120)]:[];}).slice(0,20),
+    searchTags:[...(Array.isArray(r.searchTags)?r.searchTags:Array.isArray(r.categories)?r.categories:[]),r.categoryParent,...(Array.isArray(r.materials)?r.materials:[]),...(Array.isArray(r.colours)?r.colours:[]),typeof r.dimensions==='string'&&!/available on request/i.test(r.dimensions)?r.dimensions:undefined].flatMap(v=>{const label=typeof v==='string'?v:v&&typeof v==='object'?String((v as Record<string,unknown>).label||(v as Record<string,unknown>).title||''):'';return label?[label.slice(0,120)]:[];}).filter((label,i,a)=>a.indexOf(label)===i).slice(0,20),
     imageUrl:productImage(r,process.env.NEXT_PUBLIC_SANITY_PROJECT_ID,process.env.NEXT_PUBLIC_SANITY_DATASET)};
 }
 export async function refreshProductionCatalogue(){
@@ -71,6 +73,15 @@ export async function refreshProductionCatalogue(){
   console.info('DBK156_CATALOGUE_REFRESH',{count:products.length,withImages:products.filter(p=>p.imageUrl).length});
   console.info('DBK177_GLUE_REFRESH',{source:source.filter(p=>/glue\s*sticks?/i.test(p.name)).length, cached:products.filter(p=>/glue\s*sticks?/i.test(p.name)).length, available:relevantProducts('glue sticks',products,products.length).length});
   return {count:products.length,syncedAt:String(result[0]?.synced_at),mainNeon:true};
+}
+let recoveryRefresh:Promise<unknown>|null=null;
+let lastRecoveryAttempt=0;
+async function refreshForDiscovery(){
+  if(recoveryRefresh)return recoveryRefresh;
+  if(Date.now()-lastRecoveryAttempt<60000)return;
+  lastRecoveryAttempt=Date.now();
+  recoveryRefresh=refreshProductionCatalogue().finally(()=>{recoveryRefresh=null;});
+  return recoveryRefresh;
 }
 async function catalogue():Promise<{products:SaleItem[];fresh:boolean}>{
   const db=sql();const read=()=>db`SELECT products_json,synced_at FROM public.dbk36_wa_catalogue_cache
@@ -115,9 +126,10 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   if(process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED!=='YES'||!(phone.test(waId)||bsuidOnly))
     throw new Error('PRODUCTION_CHAT_GATE_OFF');
   const text=rawText.trim().slice(0,500),db=sql();
-  const checkoutWords=!visual&&wantsCheckout(text);
+  const checkoutWords=!visual&&(wantsCheckout(text)||/^(?:the one|items?|products?|everything) (?:on|in) my cart[.!?]*$/i.test(text));
   const purchaseWords=!visual&&wantsSelectedPurchase(text);
   let cmd=visual?'VISUAL':checkoutWords?'CHECKOUT':checkoutIntent(text,waId)||naturalCommand(text);
+  if(!visual&&/^(?:please )?(?:cancel|stop|clear) (?:my |the |old |pending |previous )*(?:payment|transaction|stk(?: push)?)(?: please)?[.!]*$/i.test(text))cmd='CANCEL PAYMENT';
   // Normal language never bypasses the existing quote > pickup > PAY checks.
   // Only explicit requests for a new payment prompt map to PAY.
   if(/^(PLEASE )?(SEND (ME )?(AN? )?)?(M-PESA|MPESA|STK) PUSH( NOW)?$/.test(cmd)||
@@ -129,21 +141,23 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // A BSUID is not a verified M-PESA phone number. Never let these sessions
   // read/create payment orders, confirm pickup or initiate an STK push.
   if(bsuidOnly&&(['CHECKOUT','CHECK OUT','PICKUP','PAY','PAYMENT STATUS','MY ORDERS',
-    'CANCEL CHECKOUT','PAY_PHONE','PAY_OTHER_PHONE'].includes(cmd)||(!visual&&alternatePayerRequest(text))))
+    'CANCEL CHECKOUT','CANCEL PAYMENT','PAY_PHONE','PAY_OTHER_PHONE'].includes(cmd)||(!visual&&alternatePayerRequest(text))))
     return reply('Checkout and M-PESA require phone verification. Reply STAFF and our team will assist you.');
   if(!visual&&(wantsHuman(text)||/^(STAFF|HUMAN|HELP FROM STAFF)$/.test(cmd)||/^(?:CAN I|COULD I|MAY I|I WANT TO|I'D LIKE TO) (?:SPEAK|TALK) (?:TO|WITH) (?:A |THE )?(?:HUMAN|PERSON|STAFF|TEAM|SALES PERSON|AGENT|SOMEONE)$/.test(cmd))){
     await db`UPDATE public.dbk36_wa_conversations SET mode='human',updated_at=now() WHERE wa_id=${waId}`;
     return reply('Of course. I’ve handed this chat to our sales team. They’ll pick up from here when available.');
   }
   const conversation=await db`SELECT mode,delivery_context,staff_review_reason FROM public.dbk36_wa_conversations WHERE wa_id=${waId}`;
-  const flagReview=async(reason:string)=>{await db`UPDATE public.dbk36_wa_conversations SET staff_review_reason=CASE WHEN staff_review_reason='Wholesale enquiry' THEN staff_review_reason ELSE ${reason} END,updated_at=now() WHERE wa_id=${waId}`;};
+  const flagReview=async(reason:string)=>{await db`UPDATE public.dbk36_wa_conversations SET staff_review_reason=CASE WHEN staff_review_reason='Wholesale enquiry' THEN staff_review_reason WHEN ${reason}='Stock verification' AND staff_review_reason IN ('Payment initiation','Delivery quote','Advertised offer verification','Wholesale group') THEN staff_review_reason ELSE ${reason} END,updated_at=now() WHERE wa_id=${waId}`;};
   const clearDelivery=async()=>{await db`UPDATE public.dbk36_wa_conversations SET delivery_context=NULL,staff_review_reason=CASE WHEN staff_review_reason='Delivery quote' THEN NULL ELSE staff_review_reason END,updated_at=now() WHERE wa_id=${waId} AND delivery_context IS NOT NULL`;};
   let deliveryContext=parseDeliveryContext(conversation[0]?.delivery_context);
+  if(conversation[0]?.mode==='human')return reply('A staff member will assist you. Our team can return this conversation to automated shopping.');
   if(cmd==='BOT'){
-    await db`UPDATE public.dbk36_wa_conversations SET mode='bot',updated_at=now() WHERE wa_id=${waId}`;
+    await db`UPDATE public.dbk36_wa_conversations SET mode='bot',updated_at=now() WHERE wa_id=${waId} AND staff_owner_id IS NULL`;
     return reply("Welcome back! What can I help you find today?");
   }
-  if(conversation[0]?.mode==='human')return reply('A staff member will assist you. Reply BOT to return to automated shopping.');
+  if(!visual&&/\b(?:other|another) number\b/i.test(text)&&/\b(?:no reply|no response|not replied|haven.t replied|no answer)\b/i.test(text)){await flagReview('Customer needs assistance');return reply('Sorry you haven’t received a reply on the other number. I can help you here, or connect you with our sales team.');}
+  if(!visual&&/^(?:i (?:will |can |shall )?send(?: you)? (?:my |the )?(?:inspo|inspiration|photos?|pictures?)|i(?:'ll|’ll) send(?: you)? (?:my |the )?(?:inspo|inspiration|photos?|pictures?))[.!]*$/i.test(text))return reply('Sure, send your inspiration here when you’re ready 😊');
   if(!visual&&websiteRequest(text))return reply('Sure 😊 You can shop here: https://www.decorbykasiwa.co.ke');
   if(!visual&&wholesaleGroupRequest(text)){
     await flagReview('Wholesale group');
@@ -158,8 +172,8 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     await flagReview('Wholesale enquiry');
     return reply('Absolutely, our sales team can confirm wholesale pricing for resale. I’ve flagged this chat for them. How many pieces are you looking for? You can keep asking me about our products while you wait.');
   }
-  if(/^(MENU|HI|HELLO|START)$/.test(cmd)){
-    if(cmd==='MENU'||cmd==='START')await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL,pending_purchase_product_id=NULL,pending_purchase_stage=NULL,browse_context=NULL WHERE wa_id=${waId}`;
+  if(/^(MENU|HI|HELLO|START|START SHOPPING)$/.test(cmd)){
+    if(cmd==='MENU'||cmd==='START'||cmd==='START SHOPPING')await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL,pending_purchase_product_id=NULL,pending_purchase_stage=NULL,browse_context=NULL WHERE wa_id=${waId}`;
     const history=await db`SELECT id FROM public.dbk36_wa_messages WHERE wa_id=${waId} AND direction='in' AND status='done' LIMIT 1`;
     return reply(history.length?"Hi again! How can I help?":"Hi, I’m Kasiwa from Decor By Kasiwa 😊 How can I help?");
   }
@@ -191,7 +205,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(status==='paid')return reply(`Payment of ${amount} for ${ref} has been verified. Our team will handle fulfilment.`);
     if(['starting','prompt_sent','review_required'].includes(status)){
       await flagReview('Payment initiation');
-      return reply(`Payment for ${ref} (${amount}) is awaiting confirmation. Please do not pay again until we verify it. I’ve flagged it for our team. Clearing your cart does not cancel this payment.`);
+      return reply(`Payment for ${ref} (${amount}) is awaiting confirmation. Please do not pay again until we verify it. I’ve flagged it for our team. Clearing your cart does not cancel this payment. Reply CANCEL PAYMENT to request a status check.`);
     }
     if(status==='quoted'){
       if(new Date(String(o.expires_at)).getTime()<=Date.now()){await cancelProductionQuote(waId);return reply(`Unpaid quote ${ref} has expired and is cancelled. You can place a new order.`);}
@@ -201,6 +215,17 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     return reply(`Payment for ${ref} requires staff review. Please do not pay again.`);
   };
   if(!visual&&(cmd==='PAYMENT STATUS'||cmd==='MY ORDERS'||paymentStatusIntent(text)||(/^check it for me[.!]?$/i.test(text)&&(await previousReply()).startsWith('Payment for '))))return paymentStatus();
+  if(!visual&&cmd==='CANCEL PAYMENT'){
+    const current=await productionCustomerOrder(waId);
+    if(current?.status==='quoted'&&await cancelProductionQuote(waId))return reply('Unpaid quote cancelled. Your cart is unchanged.');
+    const outcome=await reviewCustomerPayment(waId).catch(()=>({state:'REVIEW_REQUIRED'}));
+    if(outcome.state==='PROVIDER_DECLINED')return reply('Safaricom confirmed the earlier payment failed or was cancelled. You can place a new order. Your cart is unchanged.');
+    if(['starting','prompt_sent','review_required'].includes(String(current?.status))&&!['PAID','ALREADY_PAID'].includes(outcome.state)){
+      await flagReview('Payment initiation');
+      return reply(`The earlier payment ${current?.reference} (${money(Number(current?.amount_kes))}) is not yet confirmed as cancelled. If the M-PESA prompt is still on your phone, you can cancel it there. Our team will verify the status. You can keep shopping or clear your cart, but please don’t pay again yet.`);
+    }
+    return paymentStatus();
+  }
   if(!visual&&cmd==='CANCEL CHECKOUT'){
     await clearDelivery();
     if(await cancelProductionQuote(waId))return reply('Unpaid quote cancelled. Your cart is unchanged.');
@@ -321,7 +346,26 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     return reply((referencedDelivery?'Please confirm the products and quantity of each item so our team can prepare the correct order. No items have been added from the photos alone.\n\n':'')+`Delivery options for ${safe(deliveryContext.location)}${deliveryContext.location.toLowerCase()===county.toLowerCase()?'':` (${county} County)`}:\n${rate}\nStore collection — free\nYou can also ask our team for a rider quote. Which would you prefer? Our team will confirm delivery cost and final total before payment.${location.toLowerCase()===county.toLowerCase()?' Please also share your specific town or area and county.':''}`);
   }
 
-  const {products,fresh}=await catalogue();
+  let {products,fresh}=await catalogue();
+  let refreshed=false;
+  // A bounded recovery uses the exact service behind /api/catalog and persists
+  // via the existing gated cache refresh, so later shortlist selections resolve.
+  async function recoverCatalogue(){
+    if(refreshed||process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED!=='YES')return;
+    refreshed=true;
+    try{await refreshForDiscovery();const current=await catalogue();if(current.fresh){products=current.products;fresh=true;}}
+    catch{console.warn('DBK183G_CATALOGUE_RECOVERY_UNAVAILABLE');}
+  }
+  async function websiteDiscovery(queries:string[]):Promise<Answer|null>{
+    const found=await searchPublicStorefront(queries,catalogueItem);
+    if(!found.length)return null;
+    // Website-only results must not become a selectable shortlist. The internal
+    // catalogue/checkout validation remains the sole authority for orders.
+    await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;
+    await flagReview('Stock verification');
+    const label=(p:SaleItem)=>safe(p.name)+'\nhttps://www.decorbykasiwa.co.ke/shop/'+encodeURIComponent(p.slug);
+    return {reply:'I found these on our website. I’ve asked our sales team to confirm current price and stock before you order:\n\n'+found.map(label).join('\n\n'),images:found.flatMap(p=>p.imageUrl?[{url:p.imageUrl,caption:label(p)+' — stock check requested'}]:[])};
+  }
   if(basketAction){
     const rows=await db`SELECT product_id,quantity,variant_id FROM public.dbk36_wa_cart_items WHERE wa_id=${waId} ORDER BY created_at ASC,product_id ASC LIMIT 12`;
     const entries=rows.map((r,i)=>{
@@ -348,7 +392,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const describe=(item:SaleItem,options:SalesVariant[])=>({reply:`Great choice! ${safe(item.name)} has options:\n\n${options.map((v,i)=>`${i+1}. ${safe(v.label)} — ${money(v.price)}`).join('\n')}\n\nWhich would you like?`,images:options.flatMap((v,i)=>v.imageUrl?[{url:v.imageUrl,caption:`${i+1}. ${safe(v.label)} — ${money(v.price)}`}]:[])});
   async function addItem(item:SaleItem,qty:number,variant?:SalesVariant):Promise<Answer>{
     const stock=variant?variant.stockQuantity:item.stockQuantity;
-    if(stock===null||stock<qty)return reply('That quantity is not currently confirmed in stock. Would you like another option?');
+    if(stock===null||stock<qty){await flagReview('Stock verification');return reply('That quantity is not currently confirmed in stock. I’ve asked our sales team to check it. Would you like another option meanwhile?');}
     if(!bsuidOnly)await cancelProductionQuote(waId);
     const vid=variant?.id||'';
     const up=await db`INSERT INTO public.dbk36_wa_cart_items(wa_id,product_id,quantity,variant_id)
@@ -391,11 +435,23 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     await db`INSERT INTO public.dbk155_wa_shortlists(wa_id,product_ids,browse_context) VALUES(${waId},${JSON.stringify([])}::jsonb,${JSON.stringify(state)}::jsonb)
       ON CONFLICT(wa_id) DO UPDATE SET product_ids=excluded.product_ids,browse_context=excluded.browse_context,updated_at=now()`;
   }
-  async function browsePage(query:string,prior:BrowseContext|null=null,photo=false,confirmed:SaleItem[]=[],colours=false,advance=false):Promise<Answer>{
-    if(!fresh)return reply('Our catalogue is refreshing. Please try again shortly.');
+  async function browsePage(query:string,prior:BrowseContext|null=null,photo=false,confirmed:SaleItem[]=[],colours=false,advance=false,terms:string[]=[]):Promise<Answer>{
+    if(!fresh)await recoverCatalogue();
+    if(!fresh){const fallback=await websiteDiscovery([query,...terms]);if(fallback)return fallback;return reply('Our catalogue is temporarily unavailable. Please try again shortly or ask our sales team.');}
+    if(!advance&&query&&!browseCandidates(query,products).exact.length&&!photo)await recoverCatalogue();
+    const identity=!advance&&!photo?exactCatalogueIdentity(query,products):[];
+    const unavailable=identity.filter(p=>p.stockQuantity===0&&(!p.variants||!(p.variantOptions||[]).some(v=>v.stockQuantity===null||v.stockQuantity>0))||p.variants&&!!p.variantOptions?.length&&p.variantOptions.every(v=>v.stockQuantity===0));
+    if(identity.length===1&&unavailable.length===1){
+      const p=unavailable[0];await saveEmptyBrowse({query:query.slice(0,150),category:browseCategory(query,products),seen:[],asked:false,photo:false});
+      await flagReview('Stock verification');
+      return {reply:`I found ${safe(p.name)} at ${money(p.price)}, but it’s currently showing as out of stock. I’ve asked our sales team to check actual shop availability. ${browseCategory(query,products)?`Reply “Other ${browseCategory(query,products)}” for similar designs.`:browseWebsite}`,images:p.imageUrl?[{url:p.imageUrl,caption:safe(p.name)+' — stock check requested'}]:[]};
+    }
     const found=browseCandidates(query,products);
-    const state:BrowseContext=prior?{...prior,photo:prior.photo||photo}:{query:query.slice(0,150),category:found.category,seen:[],asked:false,photo};
-    const all=[...confirmed.filter(browseInStock),...found.items].filter((p,i,a)=>a.findIndex(x=>x.id===p.id)===i);
+    if(!advance&&!photo&&identity.length===1&&!browseInStock(identity[0]))await flagReview('Stock verification');
+    const state:BrowseContext=prior?{...prior,photo:prior.photo||photo}:{query:query.slice(0,150),category:found.category,seen:[],asked:false,photo,...(terms.length?{terms:terms.slice(0,8)}:{})};
+    const extraCandidates=photo||!found.items.length?discoveryCandidates([query,...(state.terms||[])],products,products.length):[];
+    const all=[...confirmed.filter(p=>browseInStock(p)&&products.some(x=>x.id===p.id)),...found.items,...extraCandidates].filter((p,i,a)=>a.findIndex(x=>x.id===p.id)===i);
+    if(photo&&!confirmed.length&&!advance&&!state.seen.length)all.sort((a,b)=>Number(!!(b.imageUrl||b.variantOptions?.some(v=>v.imageUrl)))-Number(!!(a.imageUrl||a.variantOptions?.some(v=>v.imageUrl))));
     const remaining=all.filter(p=>!state.seen.includes(p.id));
     const exact=confirmed.length?confirmed:found.exact;
     // A clear named item stays an exact result. Broaden only if the search is
@@ -406,44 +462,81 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       if(advance&&state.seen.length)return reply('That is everything I can find in this category right now. '+browseWebsite);
       const asked=state.asked;
       await saveEmptyBrowse({...state,asked:true});
+      if(query&&!advance){const fallback=await websiteDiscovery([query,...(state.terms||[])]);if(fallback)return fallback;}
       if(asked)return reply('I still haven’t found that item. '+browseWebsite);
-      return reply(photo?(state.category?'I couldn’t identify the exact item from the photo. Could you describe its colour, shape or design?':'I couldn’t identify the item from the photo. Is it a vase, cushion or another type of product?'):NO_MATCH+' Could you describe its colour, shape or design? If you have a photo, send it here and I’ll check.');
+      return reply(photo?(state.category?'I couldn’t identify the exact item from the photo. Could you describe its colour, shape or design?':'I couldn’t identify the item from the photo. What type of product is it?'):NO_MATCH+' Could you describe its colour, shape or design? If you have a photo, send it here and I’ll check.');
     }
     const next={...state,seen:[...state.seen,...page.map(p=>p.id)],asked:state.asked||photo};
     const similar=photo&&!confirmed.length||page.some(p=>!exact.some(x=>x.id===p.id));
     const result=await show(page,photo,next,similar,colours);
     const more=all.some(p=>!next.seen.includes(p.id));
     const phrase=state.category?'Other '+state.category:'Show more';
-    const extra=(more?`\nNot the one? Reply “${phrase}” for the next options.`:'')+(photo&&!state.asked? '\nYou can also describe its colour, shape or design.':'')+(!more||advance?'\n'+browseWebsite:'');
+    const extra=(identity.length===1&&!browseInStock(identity[0])?'\nI’ve asked our sales team to verify stock.': '')+(more?`\nIf not the one, reply “${phrase}” for the next options.`:'')+(photo&&!state.asked? '\nYou can also describe its colour, shape or design.':'')+(!more||advance?'\n'+browseWebsite:'');
     return {...result,reply:(photo&&confirmed.length?'These catalogue options may match the photo.\n\n':'')+result.reply+extra};
   }
   async function showSearch(query:string):Promise<Answer>{
+    if(!fresh||!groupedMatches(query,products).items.length)await recoverCatalogue();
+    if(!fresh)return browsePage(query);
     const {items,missing,groups}=groupedMatches(query,products);
-    if(groups.length===1&&(browseCategory(groups[0])||relevantProducts(groups[0],products,products.length).length>3)){const previous=await readBrowse();return browsePage(groups[0],!previous.ids.length&&previous.state?.query===groups[0]?previous.state:null);}
+    if(groups.length===1&&(browseCategory(groups[0],products)||exactCatalogueIdentity(groups[0],products).length||!items.length||relevantProducts(groups[0],products,products.length).length>3)){const previous=await readBrowse();return browsePage(groups[0],!previous.ids.length&&previous.state?.query===groups[0]?previous.state:null);}
+    const unavailable=groups.length>1?missing.flatMap(q=>exactCatalogueIdentity(q,products).filter(p=>!browseInStock(p))):[];
+    if(unavailable.length)await flagReview('Stock verification');
+    if(unavailable.length&&!items.length){await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;return reply(unavailable.map(p=>safe(p.name)+' — '+money(p.price)+' (availability not confirmed)').join('\n')+'\nI’ve asked our sales team to check these items.');}
     const result=await show(items);
     if(groups.length>1&&items.length){
       // A partial or multi-product result is not consent to add any item.
       await clearPurchase();
-      return {...result,reply:result.reply.replace(/Would you like to order it\?|Which one catches your eye\?/, 'Which item would you like to choose first?')+(missing.length?'\nI haven’t confirmed a match for: '+missing.map(safe).join(', ')+'. Our team can check those for you.':'')};
+      return {...result,reply:result.reply.replace(/Would you like to order it\?|Which one catches your eye\?/, 'Which item would you like to choose first?')+(missing.length?'\nI haven’t confirmed a match for: '+missing.map(safe).join(', ')+'. Our team can check those for you.':'')+(unavailable.length?'\n'+unavailable.map(p=>safe(p.name)+' — '+money(p.price)+' (availability not confirmed)').join('\n')+'\nI’ve asked our sales team to verify these items.':'')};
     }
     return result;
   }
   // Visual suggestions are strictly read-only. Never pass model output or an
   // image caption through the normal cart or payment command parser.
   if(visual){
-    let matched=visual.imageUrl?products.filter(p=>p.stockQuantity!==0&&(p.imageUrl===visual.imageUrl||p.variantOptions?.some(v=>v.imageUrl===visual.imageUrl))).slice(0,3):visual.query?visualCatalogueMatches(visual.query,products,8,!!visual.image):[];
-    if(visual.image&&fresh)matched=await compareCataloguePhotos(visual.image,matched);
-    else matched=matched.slice(0,3);
-    if(!fresh)return reply('Our catalogue is refreshing. Please try again shortly.');
+    if(!fresh||visual.image&&!visual.imageUrl)await recoverCatalogue();
     const previous=await readBrowse();
-    const query=visual.query||previous.state?.query||'';
+    const captionQuery=browseSearchText(text.replace(/\b(?:this|that|same) (?:size|design|colour|color)\b/gi,'').replace(/\b(?:this|that)\b/gi,'').trim(),products);
+    const query=visual.query||captionQuery||visual.searchTerms?.[0]||previous.state?.query||'';
+    if(visual.visionStatus==='unavailable'&&!query&&!visual.imageUrl){await saveEmptyBrowse({query:'',category:null,seen:[],asked:true,photo:true});return reply('I couldn’t read the photo just now. What type of product is it?');}
+    const terms=(visual.searchTerms||[]).slice(0,8);
+    if(!fresh)return browsePage(query,null,true,[],false,false,terms);
+    let matched=visual.imageUrl?products.filter(p=>p.stockQuantity!==0&&(p.imageUrl===visual.imageUrl||p.variantOptions?.some(v=>v.imageUrl===visual.imageUrl))).slice(0,3):query?visualCatalogueMatches(query,products,12,!!visual.image):[];
+    if(visual.image&&!visual.imageUrl&&query){
+      // Include zero-stock catalogue images for identification only. These
+      // records are never added to a purchasable shortlist.
+      const ranked=discoveryCandidates([query,...terms],products,12,true);
+      matched=[...ranked,...matched].filter((p,i,a)=>a.findIndex(x=>x.id===p.id)===i).filter(p=>p.imageUrl||p.variantOptions?.some(v=>v.imageUrl)).slice(0,12);
+    }
+    if(visual.offerText&&/\b(?:offer|promo|deal|discount|still available|pcs|pieces)\b/i.test(text)){
+      const found=visual.query?visualCatalogueMatches(visual.query,products,5,false):[];
+      const base=found.length?await show(found,true):reply('I can help check the advertised product.');
+      await flagReview('Advertised offer verification');
+      return {...base,reply:`The screenshot appears to advertise: ${safe(visual.offerText)}. I can’t verify that this offer is still active from a screenshot alone. I’ve asked our team to check the offer.${found.length?' The catalogue prices below are current listed prices, not the advertised bundle.':''}\n\n${base.reply}`};
+    }
+    const possibleIdentity=visual.imageUrl?products.filter(p=>p.imageUrl===visual.imageUrl||p.variantOptions?.some(v=>v.imageUrl===visual.imageUrl)):exactCatalogueIdentity(query,products);
+    if(possibleIdentity.length===1&&!browseInStock(possibleIdentity[0])){
+      const item=possibleIdentity[0];await flagReview('Stock verification');await saveEmptyBrowse({query:item.name.slice(0,150),category:browseCategory(item.name,products),seen:[],asked:false,photo:true});
+      return {reply:`${visual.imageUrl?'This product is':'A possible match is'} ${safe(item.name)} — ${money(item.price)}. Its availability is not confirmed right now. I’ve asked our sales team to check. Reply “Show more” for other options.`,images:item.imageUrl?[{url:item.imageUrl,caption:safe(item.name)+' — stock check requested'}]:[]};
+    }
+    if(visual.image)matched=await compareCataloguePhotos(visual.image,matched);
+    else matched=matched.slice(0,3);
+    if(visual.image&&matched.length===1&&!browseInStock(matched[0])){
+      const item=matched[0];await flagReview('Stock verification');await saveEmptyBrowse({query:item.name.slice(0,150),category:browseCategory(item.name,products),seen:[],asked:false,photo:true});
+      return {reply:`This looks similar to ${safe(item.name)} — ${money(item.price)}. Its availability is not confirmed right now. I’ve asked our sales team to check. Reply “Show more” for other options.`,images:item.imageUrl?[{url:item.imageUrl,caption:safe(item.name)+' — stock check requested'}]:[]};
+    }
+    if(visual.image&&matched.some(p=>!browseInStock(p))){await flagReview('Stock verification');matched=matched.filter(browseInStock);}
+    if(visual.imageUrl&&matched.length===1&&/^(?:yes (?:this|that)(?: one)?|yes|ndio)[.!?]*$/i.test(text.trim())){
+      const item=matched[0];await show([item]);
+      await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId} AND pending_purchase_product_id=${item.id}`;
+      return reply(`Perfect, ${safe(item.name)} — ${money(item.price)}. How many would you like?`);
+    }
     if(matched.length){
-      if(query&&!visual.imageUrl)return browsePage(query,null,true,matched);
+      if(query&&!visual.imageUrl)return browsePage(query,null,true,matched,false,false,terms);
       const result=await show(matched,true);
       return {...result,reply:'These catalogue options may match the photo.\n\n'+result.reply};
     }
     // A failed visual comparison still allows category browsing, not a false exact match.
-    return browsePage(query,previous.state&&previous.state.query===query&&!previous.ids.length?previous.state:null,true);
+    return browsePage(query,previous.state&&previous.state.query===query&&!previous.ids.length?previous.state:null,true,[],false,false,terms);
   }
   if(/^(?:😅|🙄|nkt+|not among (?:these|those)|none of (?:these|those)|none of them|not the one)[.!?]*$/iu.test(text.trim())){const {state}=await readBrowse();if(state)return reply('Sorry I haven’t found it yet. '+(state.category?`Reply “Other ${state.category}” for more options, or `:'')+browseWebsite);}
   if(moreProducts(text)||browseFollowup(text)){
@@ -451,7 +544,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(state){
       if(!fresh)return reply('Our catalogue is refreshing. Please try again shortly.');
       if(moreProducts(text)){
-        const requested=browseCategory(text);
+        const requested=browseCategory(text,products);
         return requested&&requested!==state.category?browsePage(requested):browsePage(state.query,state,state.photo,[],false,true);
       }
       const page=ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p&&(browseInStock(p)||p.stockQuantity===null));
@@ -463,7 +556,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       }
       return reply('I haven’t confirmed availability for that item yet. '+browseWebsite);
     }
-    if(moreProducts(text)&&browseCategory(text))return browsePage(browseCategory(text)!);
+    if(moreProducts(text)&&browseCategory(text,products))return browsePage(browseCategory(text,products)!);
     if(moreProducts(text))return reply('Which product category would you like to browse?');
   }
 
@@ -479,7 +572,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(wholesaleReview)return reply('Our team needs to confirm wholesale pricing first. Reply “retail please” if you want retail prices.');
     if(!fresh)return reply('I need to refresh the catalogue before adding items.');
     const candidates=relevantProducts(namedAdd[1],products,products.length);
-    if(candidates.length!==1)return show(candidates.slice(0,3));
+    if(candidates.length!==1)return showSearch(namedAdd[1]);
     const selected=await show(candidates);
     await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId} AND pending_purchase_product_id=${candidates[0].id}`;
     return {...selected,reply:`How many ${safe(candidates[0].name)} would you like?`};
@@ -498,7 +591,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     if(item.variants){
       const options=(await variantOptions(item)).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=qty).slice(0,8);
-      if(!options.length)return reply('I can’t confirm stock for the requested option and quantity. Our team can check it for you.');
+      if(!options.length){await flagReview('Stock verification');return reply('I can’t confirm stock for the requested option and quantity. I’ve asked our sales team to check it for you.');}
       await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=${item.id},pending_variant_quantity=${qty},pending_variant_ids=${JSON.stringify(options.map(v=>v.id))}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
       await clearPurchase();
       return describe(item,options);
@@ -531,8 +624,8 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const budget=shoppingBudget(text);
   const directQuery=/^(?:what (?:of|about)|i(?:'|’)d like to (?:purchase|buy)|id like to (?:purchase|buy)|i (?:want|would like) to (?:purchase|buy)|do you have|i(?:'m| am) looking for|search for|find)\s+(.+)$/i.exec(text)?.[1];
   if(sku||budget){
+    if(sku)return browsePage(sku);
     if(!fresh)return reply('Our catalogue is refreshing. Please try again shortly.');
-    if(sku)return show(relevantProducts(sku,products));
     if(budget){
       // A named category in a budget request must not return unrelated products.
       const subject=text.split(/\b(?:under|below|less than|up to|at most|within|maximum)\b/i)[0].replace(/\b(?:what|are|can|you|show|me|i|would|like|to|buy|purchase|find|looking|for|some|any|the|a|cheap|cheapest|affordable|products?|items?|options?|anything|something|have|do|budget|please|is|there)\b/gi,' ').replace(/[^a-z0-9 ]/gi,' ').trim();
@@ -552,19 +645,29 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   if(directQuery&&fresh&&/^(?:what (?:of|about)|i(?:['’])?d like to (?:purchase|buy)|i (?:want|would like) to (?:purchase|buy))\s+/i.test(text)){
     const matched=relevantProducts(directQuery,products);if(matched.length)return show(matched);
   }
-  const browseQuery=browseSearchText(text);
-  if(browseQuery&&fresh&&!['CHECKOUT','PICKUP','PAY','ADD','PAY_PHONE','PAY_OTHER_PHONE'].includes(cmd)){
+  if(fresh&&!visual&&/\bvases?\b/i.test(text)&&/\bpamp(?:as|ers) grass\b/i.test(text)&&/\b(?:with|and|na)\b/i.test(text)&&!/\b(?:pay|cart|order|remove|cancel|not|don.t|no|except|delivery|add)\b/i.test(text)&&/\b(?:this|that|earlier|shared|how much|price)\b/i.test(text)){
+    const {state,ids}=await readBrowse();
+    const selected=state?.category==='vases'?ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p&&browseInStock(p)):[];
+    const vases=(selected.length?selected:browseCandidates('vases',products).items).slice(0,3);
+    const grass=relevantProducts('pampas grass',products,2);
+    const result=await show([...vases,...grass]);
+    await clearPurchase();
+    if(!vases.length||!grass.length)return {...result,reply:result.reply+'\nI still need to confirm '+(!vases.length?'the vase':'the pampas grass')+' before giving you a combined total.'};
+    return {...result,reply:result.reply+'\nChoose a vase and pampas grass separately, and I can confirm the combined price. I haven’t added anything yet.'};
+  }
+  const browseQuery=browseSearchText(text,products);
+  if(browseQuery&&!purchaseFollowup(text)&&!['CHECKOUT','PICKUP','PAY','ADD','PAY_PHONE','PAY_OTHER_PHONE'].includes(cmd)){
     const previous=await readBrowse();
     const same=previous.state?.query===browseQuery;
-    const refining=!!previous.state?.photo&&previous.state.asked&&/describe its colour|another type of product/i.test(await shoppingReply());
-    const prior=previous.state&&!previous.ids.length&&same?previous.state:refining&&previous.state?{...previous.state,query:browseQuery,category:browseCategory(browseQuery),seen:[]}:null;
+    const refining=!!previous.state?.photo&&previous.state.asked&&/describe its colour|another type of product|what type of product/i.test(await shoppingReply());
+    const prior=previous.state&&!previous.ids.length&&same?previous.state:refining&&previous.state?{...previous.state,query:browseQuery,category:browseCategory(browseQuery,products),seen:[]}:null;
     return browsePage(browseQuery,prior,!!prior?.photo,[],colourRequest(text));
   }
   // A short description following a failed photo is combined with the existing
   // product type; it is never interpreted as a payment or cart action.
   if(fresh&&/^(?:it is |its |it’s |it was |ni |ile |hii |the )?[a-z][a-z ,'-]{1,70}[.!?]*$/i.test(text)&&/\b(?:white|black|cream|beige|brown|grey|gray|gold|silver|red|pink|green|blue|yellow|purple|orange|ceramic|glass|wooden|metal|velvet|round|square|knot|knotted|shell|small|large|big|striped|plain|fluffy)\b/i.test(text)&&! /\b(?:pay|cart|order|deliver|add|remove|cancel|not|no)\b/i.test(text)){
     const previous=await readBrowse();
-    if(previous.state?.asked&&/describe its colour|another type of product/i.test(await shoppingReply())){const query=((previous.state.category?previous.state.category+' ':'')+text.slice(0,75)).slice(0,150);return browsePage(query,{...previous.state,query,category:browseCategory(query),seen:[]},previous.state.photo);}
+    if(previous.state?.asked&&/describe its colour|another type of product|what type of product/i.test(await shoppingReply())){const query=((previous.state.category?previous.state.category+' ':'')+text.slice(0,75)).slice(0,150);return browsePage(query,{...previous.state,query,category:browseCategory(query,products),seen:[]},previous.state.photo);}
   }
   if(fresh&&!/\b(?:pay|payment|mpesa|stk|cart|checkout|order|cancel|deliver|delivery|refund|remove|add|not|don't|dont|no|except)\b/i.test(text)){
     const {items,groups}=groupedMatches(text,products);
@@ -572,6 +675,8 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(items.length&&(groups.length>1||/\b(?:dummy books?|decorative books?|faux books?|vace|vaces|donate|knotted|ni how much|bei gani|bei ngapi)\b/i.test(text)||/^(?:need|nataka|naomba|nitumie|nitumieni|tuma)\s+/i.test(text)))return showSearch(text);
   }
   if(/^(SEARCH\s+.+|PRODUCTS|SHOP)$/.test(cmd)){
+    if(!fresh)await recoverCatalogue();
+    if(!fresh&&cmd!=='PRODUCTS'&&cmd!=='SHOP')return browsePage(cmd.replace(/^SEARCH\s+/i,''));
     if(!fresh)return reply('Our catalogue is refreshing. Please try again shortly.');
     return cmd==='PRODUCTS'||cmd==='SHOP'?show(products.filter(p=>p.stockQuantity!==0).slice(0,3)):showSearch(cmd.replace(/^SEARCH\s+/i,''));
   }
@@ -588,7 +693,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const all=await variantOptions(item);
     const ids:unknown[]=Array.isArray(pending.pending_variant_ids)?pending.pending_variant_ids:[];
     const shown=ids.map(id=>all.find(v=>v.id===id));
-    if(!shown.length||shown.some(v=>!v||v.stockQuantity===null||v.stockQuantity<qty)){await clearPending();return reply('The available options have changed. Please choose the product again so I can check current stock.');}
+    if(!shown.length||shown.some(v=>!v||v.stockQuantity===null||v.stockQuantity<qty)){await clearPending();await flagReview('Stock verification');return reply('The available options have changed. I’ve asked our sales team to check current stock. Please choose the product again if you want another option.');}
     const options=shown as SalesVariant[];
     if(/^(?:CANCEL|NEVER MIND|NO THANKS|CLEAR CART|CANCEL CHECKOUT)$/.test(cmd)){await clearPending();if(!['CLEAR CART','CANCEL CHECKOUT'].includes(cmd))return reply('No problem. What else can I help you find?');}
     else if(/^(?:SEARCH\s+.+|PRODUCTS|SHOP)$/.test(cmd)||/^(?:do you have|i(?:'m| am) looking for|search for|find)\b/i.test(text)){await clearPending();}
@@ -601,6 +706,8 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         if(!claimed.length)return reply('That option is no longer pending. Please choose the product again.');
         return addItem(item,qty,chosen);
       }
+      const unavailable=!/^\d{1,2}$/.test(text.trim())?selectVariant(text,all):undefined;
+      if(unavailable&&(unavailable.stockQuantity===null||unavailable.stockQuantity<qty)){await flagReview('Stock verification');return reply(`${safe(item.name)} (${safe(unavailable.label)}) is not confirmed in stock for that quantity. I’ve asked our sales team to check. You can choose another available option meanwhile.`);}
       if(/\b(?:why|confirm|staff|team)\b/i.test(text))return reply('I just need to know which option you prefer so I can check the right price and stock. '+describe(item,options).reply);
       return describe(item,options);
     }
@@ -610,7 +717,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   if(purchaseWords&&cmd!=='PAY'){
     const c=await cart(waId,products);
     const options=(await shortlist()).filter((p):p is SaleItem=>!!p&&p.stockQuantity!==0);
-    if(c.lines.length&&(!options.length||options.length===1&&c.lines.some(l=>l.item.id===options[0].id))){cmd='CHECKOUT';}
+    if(c.lines.length&&(/^(?:i (?:want|need|would like) to|i'd like to|let me) (?:buy|purchase|get|take)[.!?]*$/i.test(text)||!options.length||options.length===1&&c.lines.some(l=>l.item.id===options[0].id))){cmd='CHECKOUT';}
     else if(options.length===1&&fresh){
       await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=${options[0].id},pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId}`;
       return reply(`How many ${safe(options[0].name)} would you like?`);
@@ -626,7 +733,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(state){
       const item=products.find(p=>p.id===state.pending_purchase_product_id);
       if(purchase.kind==='reject'){await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;return reply('No problem. What would you prefer instead?');}
-      if(!fresh||!item||item.stockQuantity===0){await clearPurchase();return reply('Let me check the current catalogue first. Could you tell me the product again?');}
+      if(!fresh||!item||item.stockQuantity===0){await clearPurchase();if(item&&item.stockQuantity===0){await flagReview('Stock verification');return reply(`${safe(item.name)} is showing as out of stock. I’ve asked our sales team to check.`);}return reply('Let me check the current catalogue first. Could you tell me the product again?');}
       if(purchase.kind==='accept'){
         await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId} AND pending_purchase_product_id=${item.id}`;
         return reply('Perfect! How many would you like?');
@@ -666,10 +773,11 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(options.length>1&&!select&&!(named&&options.some(p=>p?.name.toUpperCase()===named[1])))return reply('Which of the options would you like? Please tell me its number or name.');
     const viewed=await db`SELECT last_viewed_product_id FROM public.dbk36_wa_carts WHERE wa_id=${waId}`;
     const item=products.find(x=>x.id===viewed[0]?.last_viewed_product_id);
-    if(!item||!options.some(p=>p?.id===item.id)||item.stockQuantity===0)return reply('Which available product would you like?');
+    if(item&&options.some(p=>p?.id===item.id)&&item.stockQuantity===0){await flagReview('Stock verification');return reply(`${safe(item.name)} is currently showing as out of stock. I’ve asked our team to verify shop availability.`);}
+    if(!item||!options.some(p=>p?.id===item.id))return reply('Which available product would you like?');
     if(item.variants){
       const options=(await variantOptions(item)).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=qty).slice(0,8);
-      if(!options.length)return reply(`Great choice! ${safe(item.name)} has options, but I can’t verify stock for that quantity right now. Would you like to choose another item or speak to our team?`);
+      if(!options.length){await flagReview('Stock verification');return reply(`I can’t verify stock for ${safe(item.name)} in that quantity. I’ve asked our sales team to check. Would you like another option meanwhile?`);}
       await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=${item.id},pending_variant_quantity=${qty},pending_variant_ids=${JSON.stringify(options.map(v=>v.id))}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
       await clearPurchase();
       return describe(item,options);
@@ -768,6 +876,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     return reply('I couldn’t complete that step safely. Please do not send another payment request until our team checks it.');
   }
   if(/\b(?:m[ -]?pesa|stk|payment prompt|pay now|place (?:my |the )?order)\b/i.test(text)&&/\b(?:send|prompt|push|place|request|pay now)\b/i.test(text))return reply('I can help you complete your order. Please confirm your cart and collection first, then request the M-PESA prompt for your confirmed total. No payment has been requested.');
+  if(!visual&&/\b(?:pay|payment|mpesa|m-pesa|stk)\b/i.test(text)&&/\b(?:want|need|ready|proceed|send|how|can|may)\b/i.test(text))return reply('I can help you pay by M-PESA here. Say “show my cart” to review your items, then “I want to pay” to confirm the order. No payment has been requested.');
   if(pointerOnly(text)){
     const options=(await shortlist()).filter((p):p is SaleItem=>!!p&&p.stockQuantity!==0);
     if(options.length&&fresh)return reply(options.length===1?`Do you mean ${safe(options[0].name)}?`:`Which of these did you mean: ${options.map(p=>safe(p.name)).join(', ')}?`);
@@ -783,14 +892,14 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const options=stored.every(p=>p&&p.stockQuantity!==0)?stored as SaleItem[]:[];
     // The model receives a short history of customer utterances and verified shortlist names, never credentials or payment records.
     const recent=local?[]:await db`SELECT message_text FROM public.dbk36_wa_messages WHERE wa_id=${waId} AND direction='in' AND status='done' AND created_at>now()-interval '24 hours' ORDER BY created_at DESC LIMIT 10`;
-    const plan=local||await planShopping(text,options,recent.map(r=>String(r.message_text||'')).reverse(),await shoppingReply());
+    const plan=local||await planShopping(text,options,recent.map(r=>String(r.message_text||'')).reverse(),await shoppingReply(),fresh?products:[]);
     if(plan?.intent==='search'){
-      if(!fresh)return reply('I’m refreshing our catalogue. Could you try again shortly?');
       if(!plan.query)return reply('What kind of item are you looking for?');
       const candidate=groupedMatches(plan.query,products);
       return showSearch(candidate.items.length?plan.query:directQuery||plan.query);
     }
     if(plan&&['photo','price','details'].includes(plan.intent)){
+      if(!fresh&&plan.query&&!plan.option)return showSearch(plan.query);
       if(!fresh)return reply('I need to refresh the catalogue before confirming that. Please try again shortly.');
       const chosen=resolveShoppingProduct(options,{...plan,query:cleanProductQuery(plan.query)})||(!plan.option&&plan.query?resolveShoppingProduct(products,{...plan,query:cleanProductQuery(plan.query)}):undefined);
       if(!chosen){
@@ -804,16 +913,16 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       return {reply:`${safe(chosen.name)} is listed at ${money(chosen.price)}${chosen.variants?' (options available)':''}. Would you like help choosing one?`,images:undefined};
     }
     if(fresh&&!/\b(?:pay|payment|mpesa|stk|cart|checkout|order|cancel|deliver|delivery|refund|remove|add|not|don't|dont|no|except)\b/i.test(text)&&(!plan||plan.intent==='clarify')){const matched=groupedMatches(text,products);if(matched.items.length)return showSearch(text);}
-    if(directQuery&&fresh&&(!plan||plan.intent==='clarify'||plan.intent==='information')){const matched=relevantProducts(directQuery,products);if(matched.length)return show(matched);}
+    if(directQuery&&(!plan||plan.intent==='clarify'||plan.intent==='information')&&!/\b(?:pay|payment|cart|checkout|order|cancel|deliver|refund|remove|add|not|no)\b/i.test(text))return showSearch(directQuery);
     if(plan?.intent==='clarify'&&(/\?\s*$/.test(await shoppingReply())&&recent.length>0&&cleanProductQuery(String(recent[0].message_text||''))===cleanProductQuery(text)||previousMiss(await shoppingReply()))){
       return reply('I still haven’t found that item. '+browseWebsite);
     }
     if(plan?.intent==='clarify'||plan?.intent==='information'){
       // Informational answers are model-generated from approved knowledge, not authoritative transaction results.
-      if(plan.message&&!/\b(?:black friday|cyber monday|discounts?|promotions?|sale today|percent off)\b|\d+\s*%/i.test(plan.message)&&!/\b(?:send|request|initiate|trigger)\b.{0,60}\b(?:prompt|stk|push)\b|\b(?:provide|enter|share|confirm|type)\b.{0,60}\b(?:phone|mobile|m[ -]?pesa|payment|whatsapp) number\b|\b(?:cannot|can.t|unable to)\b.{0,45}\b(?:prompt|stk|push)\b/i.test(plan.message)&&!/https?:|\b(?:pin|otp|password|paid|charged|refunded|reserved|added to|payment confirmed)\b|\b(?:KES|KSH)\s*\d/i.test(plan.message))return reply(plan.message);
+      if(plan.message&&!/\b(?:send|share|upload|provide|submit)\b.{0,60}\b(?:screenshot|proof|receipt|confirmation message)\b|\b(?:screenshot|proof|receipt)\b.{0,60}\b(?:payment|mpesa|m-pesa)\b/i.test(plan.message)&&!/\b(?:black friday|cyber monday|discounts?|promotions?|sale today|percent off)\b|\d+\s*%/i.test(plan.message)&&!/\b(?:send|request|initiate|trigger)\b.{0,60}\b(?:prompt|stk|push)\b|\b(?:provide|enter|share|confirm|type)\b.{0,60}\b(?:phone|mobile|m[ -]?pesa|payment|whatsapp) number\b|\b(?:cannot|can.t|unable to)\b.{0,45}\b(?:prompt|stk|push)\b/i.test(plan.message)&&!/https?:|\b(?:pin|otp|password|paid|charged|refunded|reserved|added to|payment confirmed)\b|\b(?:KES|KSH)\s*\d/i.test(plan.message))return reply(plan.message);
     }
     // No arbitrary keyword search after a failed/ambiguous plan. Explicit search phrases may use a safe deterministic fallback.
-    if(!plan&&fresh&&/^(?:do you have|i(?:'m| am) looking for|show me|find|search for|nataka|mnazo)\b/i.test(text))return show(relevantProducts(text,products));
+    if(!plan&&/^(?:do you have|i(?:'m| am) looking for|show me|find|search for|nataka|mnazo)\b/i.test(text))return showSearch(directQuery||text);
     return reply(options.length===1?`Are you asking about ${safe(options[0].name)}? Tell me how many you want, or ask about a different product.`:'What would you like to find? I can also help you speak to our team.');
   }
   return reply("What product are you looking for, or would you like to speak to our team?");

@@ -4,7 +4,7 @@ const stop=new Set('hi hello hey kasiwa do you have any is are there some availa
 const normalize=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,' ').trim();
 const stem=(s:string)=>['donuts','doughnut','doughnuts'].includes(s)?'donut':s==='vace'||s==='vaces'?'vase':s==='knotted'?'knot':s.length>4&&s.endsWith('ies')?s.slice(0,-3)+'y':s.length>4&&s.endsWith('s')&&!s.endsWith('ss')?s.slice(0,-1):s;
 // Join dimensions before tokenization so 7mm and 7 mm match, but 7mm and 11mm do not.
-const productAliases=(s:string)=>s.replace(/\bcushions?\b/gi,'pillow').replace(/\b(?:dummy|faux|fake|display|decorative|decor)\s+books?\b/gi,'decorbook').replace(/\bbooks?\s+(?:for display|for decor|for decoration)\b/gi,'decorbook').replace(/\b(?:wall watch(?:es)?|wall clocks?)\b/gi,'wall clock').replace(/\b(?:flower pots?|plant pots?|planters?)\b/gi,'planter');
+const productAliases=(s:string)=>s.replace(/\b(?:trow|thow)\b/gi,'throw').replace(/\bseramic\b/gi,'ceramic').replace(/\bwooven\b/gi,'woven').replace(/\bpampers\s+grass\b/gi,'pampas grass').replace(/\blong cone vase\b/gi,'long corn vase').replace(/\bcushions?\b/gi,'pillow').replace(/\b(?:dummy|faux|fake|display|decorative|decor)\s+books?\b/gi,'decorbook').replace(/\bbooks?\s+(?:for display|for decor|for decoration)\b/gi,'decorbook').replace(/\b(?:wall watch(?:es)?|wall clocks?)\b/gi,'wall clock').replace(/\b(?:flower pots?|plant pots?|planters?)\b/gi,'planter');
 const searchText=(s:string)=>normalize(productAliases(s).replace(/\b(?:[AaBb][0-9]|[AB]\s+[- ]?[0-9]|[AaBb]-[0-9])\b(?![.\d])/g,m=>m.replace(/[^a-z0-9]/gi,'')).toLowerCase().replace(/\bgluesticks?\b/g,m=>m.endsWith('s')?'glue sticks':'glue stick').replace(/\b(\d+(?:\.\d+)?)\s*(mm|cm)\b/g,(_,n,u)=>` ${n.replace('.','point')}${u} `));
 const words=(s:string)=>searchText(s).split(' ').filter(Boolean).map(stem);
 export function catalogueSku(query:string):string|undefined{
@@ -26,6 +26,12 @@ export function budgetProducts(products:SalesProduct[],budget:{maximum:number;in
     .sort((a,b)=>a.price-b.price||a.name.localeCompare(b.name)).slice(0,3);
 }
 export function explicitPaperSizes(text:string):string[]{return [...new Set((text.match(/\b(?:[AaBb][0-9]|[AB]\s+[- ]?[0-9]|[AaBb]-[0-9])\b(?![.\d])/g)||[]).map(x=>x.toLowerCase().replace(/[^a-z0-9]/g,'')))];}
+// Exact identity lookup is independent of availability; never use this to add to cart.
+export function exactCatalogueIdentity(query:string,products:SalesProduct[]){
+  const sku=catalogueSku(query);
+  const terms=words(query).filter(w=>!stop.has(w)).join(' ');
+  return products.filter(p=>sku?p.sku?.toUpperCase()===sku:!!terms&&words(p.name).filter(w=>!stop.has(w)).join(' ')===terms);
+}
 export function relevantProducts(query:string,products:SalesProduct[],limit=3){
   const sku=catalogueSku(query);
   if(sku)return products.filter(p=>p.stockQuantity!==0&&p.sku?.toUpperCase()===sku).slice(0,limit);
@@ -117,7 +123,7 @@ export function selectVariant(text:string,options:SalesVariant[]):SalesVariant|u
 export function purchaseFollowup(text:string):{kind:'accept'|'reject'|'quantity';quantity?:number}|null{
   const t=text.trim().toLowerCase().replace(/[’‘]/g,"'").replace(/[.!?]+$/,'').replace(/[,]+/g,' ').replace(/\s+/g,' ');
   if(/^(?:no(?: thanks| thank you| it is not| it's not| its not| that's not it| that's not what i want| this is not what i want| not what i want)?|not this one|not these|not what i want|never mind|hapana)$/.test(t))return {kind:'reject'};
-  if(/^(?:add to (?:my |the )?(?:cart|art)|yes(?: please| i want (?:these|those|it|this|that|this one)| (?:this|that|it) (?:is|s) what i want| (?:these|those) are (?:the ones|what i want)| that's what i want| that's it| this is what i was looking for)?|yeah|yep|correct|that's it|this is what i want|i want these|i want this|i(?:'d| would) like to buy|id like to buy|i want to buy|ndio|ndiyo)$/.test(t))return {kind:'accept'};
+  if(/^(?:add to (?:my |the )?(?:cart|art)|yes(?: please| this(?: one)?| that(?: one)?| i want (?:these|those|it|this|that|this one)| (?:this|that|it) (?:is|s) what i want| (?:these|those) are (?:the ones|what i want)| that's what i want| that's it| this is what i was looking for)?|yeah|yep|correct|that's it|this is what i want|i want these|i want this|i(?:'d| would) like to buy|id like to buy|i want to buy|ndio|ndiyo)$/.test(t))return {kind:'accept'};
   const m=/^(?:(?:just|only|i want|i need|give me|make it|i'll take|i'd like|nataka) )?(\d{1,3}|one|ome|two|three|four|five|six|seven|eight|nine|ten|moja|mbili|tatu)(?: (?:pieces?|units?|items?|batteries|please))?(?: please)?$/.exec(t);
   if(!m)return null;
   const words:Record<string,number>={one:1,ome:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,moja:1,mbili:2,tatu:3};

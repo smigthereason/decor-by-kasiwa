@@ -1,7 +1,7 @@
 import 'server-only';
 import {createHmac} from 'node:crypto';
 import {neon} from '@neondatabase/serverless';
-import {ensureInboundImage,describeInboundImage,referencedVisual,referenceQuestion} from './dbk166-inbound-media';
+import {ensureInboundImage,analyzeInboundImage,referencedVisual,referenceQuestion} from './dbk166-inbound-media';
 import {handleProductionChat} from './dbk36-production-chat';
 const phone=/^254(?:7|1)\d{8}$/;
 // Only explicit user-scoped WhatsApp IDs. Not a substitute for a verified phone.
@@ -26,6 +26,7 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
       if(!(phone.test(wa)||bsuid.test(wa))||!/^wamid\.[\w:=+/.-]{8,200}$/.test(messageId))continue;
       const mediaId=m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||''))?String(m.image?.id):null;
       const txt=String(mediaId?m.image?.caption||'':m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||'').trim().slice(0,500);
+      const restart=!mediaId&&/^(?:bot|start shopping)[.!]*$/i.test(txt);
       const contextId=/^wamid\.[\w:=+/.-]{8,200}$/.test(String(m.context?.id||''))?String(m.context?.id):null;
       if(!txt&&!mediaId)continue;
       // The upsert locks this conversation until the message is inserted. Inbound
@@ -33,7 +34,8 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
       const result=await sql`WITH conversation AS (
         INSERT INTO public.dbk36_wa_conversations(wa_id,last_inbound_at)
         VALUES(${wa},now()) ON CONFLICT(wa_id) DO UPDATE
-        SET last_inbound_at=now(),updated_at=now() RETURNING wa_id,mode)
+        SET last_inbound_at=now(),updated_at=now(),
+          mode=CASE WHEN ${restart} AND dbk36_wa_conversations.staff_owner_id IS NULL AND dbk36_wa_conversations.reply_lock IS NULL AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_messages WHERE provider_message_id=${messageId}) THEN 'bot' ELSE dbk36_wa_conversations.mode END RETURNING wa_id,mode)
         INSERT INTO public.dbk36_wa_messages(wa_id,provider_message_id,direction,message_type,message_text,status,media_id,context_provider_id)
         SELECT wa_id,${messageId},'in',${mediaId?'image':'text'},${txt||'[Customer photo]'},CASE WHEN mode='human' THEN 'done' ELSE 'pending' END,${mediaId},${contextId} FROM conversation
         ON CONFLICT(provider_message_id) DO NOTHING RETURNING id,status`;
@@ -104,7 +106,7 @@ export async function processProductionWhatsAppQueue(limit=3){
         const text=String(m.message_text);
         // Never interpret an image caption or vision output as payment consent.
         const image=m.message_type==='image'?await ensureInboundImage(id):null;
-        const visual=m.message_type==='image'?{query:await describeInboundImage(image,text),...(image?{image}:{})}:
+        const visual=m.message_type==='image'?{...await analyzeInboundImage(image,text),...(image?{image}:{})}:
           m.context_provider_id&&referenceQuestion(text)?(await referencedVisual(wa,String(m.context_provider_id))||{query:null}):undefined;
         const answer=await handleProductionChat(wa,text,visual);
         await sendRecordedWhatsApp(wa,lock+':0','AI','Kasiwa',answer.reply);

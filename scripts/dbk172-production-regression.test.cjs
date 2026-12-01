@@ -18,3 +18,21 @@ test('DBK183 photo search retrieves category and description candidates only for
 });
 test('DBK183 visual broadening never substitutes wrong explicit paper size',()=>{assert.deepEqual(recovery.visualCatalogueMatches('white A3 picture frame',products,8,true).map(p=>p.id),['A3']);assert.deepEqual(recovery.visualCatalogueMatches('A5 picture frame',products,8,true),[]);});
 test('DBK183 v2 production message processor permits five separate catalogue images',()=>{const source=fs.readFileSync(path.join(root,'lib/whatsapp/dbk36-production-messages.ts'),'utf8');assert.match(source,/\(answer\.images\|\|\[\]\)\.slice\(0,5\)/);});
+
+test('DBK183G public storefront tool only uses approved ecommerce API and returns bounded real catalogue results',async()=>{
+ const tool=load('lib/whatsapp/dbk183g-catalogue-tools.ts',{'server-only':{},'./dbk155-sales-core':core,'./dbk166-sales-recovery':recovery});
+ const original=global.fetch,old=process.env.DBK183G_PUBLIC_SEARCH_ENABLED;process.env.DBK183G_PUBLIC_SEARCH_ENABLED='YES';
+ try{global.fetch=async(url,opts)=>{assert.equal(url,'https://www.decorbykasiwa.co.ke/api/catalog?channel=ecommerce');assert.equal(opts.redirect,'error');assert.deepEqual(opts.headers,{Accept:'application/json'});return Response.json({products:[{id:'banana',name:'Banana Plant',category:'Artificial plants',slug:'banana',stockQuantity:3,price:1500,variants:false},{id:'vase',name:'Pink Vase',category:'Vases',slug:'vase',stockQuantity:5,price:200,variants:false}]});};
+ assert.deepEqual((await tool.searchPublicStorefront(['artificial indoor plant pink leaves'],p=>p)).map(p=>p.id),['banana']);
+ global.fetch=async()=>Response.json({products:'invalid'});assert.deepEqual(await tool.searchPublicStorefront(['plant'],p=>p),[]);
+ }finally{global.fetch=original;if(old===undefined)delete process.env.DBK183G_PUBLIC_SEARCH_ENABLED;else process.env.DBK183G_PUBLIC_SEARCH_ENABLED=old;}
+});
+test('DBK183G model gets bounded read-only catalogue tools and cannot call cart/payment functions',async()=>{
+ const model=load('lib/whatsapp/dbk156-shopping-ai.ts',{'server-only':{},'./dbk155-sales-core':core,'./dbk155-knowledge':{getPublishedKnowledge:async()=>core.defaultKnowledge},'./dbk166-sales-recovery':recovery});
+ const original=global.fetch,old=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='mock';let count=0;
+ try{global.fetch=async(url,opts)=>{assert.match(url,/api.openai.com/);const body=JSON.parse(opts.body);assert.equal(body.store,false);assert.equal(body.model,'gpt-4.1-mini');assert.deepEqual(body.tools.map(t=>t.name),['search_catalogue','get_product_details','list_catalogue_categories']);if(count++===0){assert.equal(body.parallel_tool_calls,false);return Response.json({output:[{type:'function_call',name:'search_catalogue',call_id:'call_catalogue',arguments:JSON.stringify({query:'A3'})}]});}
+ const result=body.input.find(x=>x.type==='function_call_output');assert.equal(result.call_id,'call_catalogue');assert.deepEqual(JSON.parse(result.output).map(x=>x.id),['A3']);assert.equal(body.tool_choice,'none');return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'search',query:'A3 picture frame',option:0,message:''})}]}]});};
+ assert.equal((await model.planShopping('can I see A3',[],[],'',products)).query,'A3 picture frame');assert.equal(count,2);
+ }finally{global.fetch=original;if(old===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=old;}
+});
+test('DBK183G model tool results cannot broaden explicit A3 size to A2 even with generic secondary query',()=>{assert.deepEqual(recovery.discoveryCandidates(['A3 picture frame','picture frame'],products,12).map(p=>p.id),['A3']);});
