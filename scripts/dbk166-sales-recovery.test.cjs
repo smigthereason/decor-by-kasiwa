@@ -3,6 +3,7 @@ const root=path.resolve(__dirname,'..');const wa='254716000000';const product={i
 const products=[product,{id:'rose35',name:'3.5 Cm Rose Petals',slug:'rose-35',price:9,stockQuantity:72,variants:true,variantOptions:[{id:'white',label:'White',price:9,stockQuantity:40},{id:'pink',label:'Hot Pink',price:9,stockQuantity:32}]},{id:'rose55',name:'5.5 Cm Rose Petals',slug:'rose-55',price:15,stockQuantity:4,variants:false},{id:'pampas',name:'55 Cm Artificial Pampas Grass',slug:'pampas',price:50,stockQuantity:10,variants:false},{id:'vase',name:'Donut Vase',slug:'donut-vase',price:700,stockQuantity:3,variants:false,imageUrl:'https://cdn.sanity.io/images/project/production/donut.jpg'},{id:'pillow',name:'Knot Pillow',slug:'knot-pillow',price:800,stockQuantity:4,variants:false},{id:'natural',name:'Natural Pampas Grass',slug:'natural-pampas',price:50,stockQuantity:10,variants:false}];
 function harness(extra=[],config={}){let catalogue=[...products,...extra];let syncedAt=config.stale?new Date(Date.now()-7200000).toISOString():new Date().toISOString();let order=null,cartRows=[],shortlist=[],browseContext=null,viewed=null,pending=null,pendingVariant=null,deliveryContext=null,review=null,last='',mode='bot',calls=0,quotes=0,modelCalls=0;const cache=new Map();
   const db=async(parts,...v)=>{const q=parts.join('?');
+    if(q.includes('FROM public.dbk64_online_orders o')){assert.match(q,/customerPhone/);assert.match(q,/LIMIT 2/);assert.equal(v[0],wa);return (config.onlineOrders||[]).filter(o=>o.owner===wa&&(!v[1]||o.order_number.toUpperCase()===v[1]||String(o.reference||'').toUpperCase()===v[1]));}
     if(q.includes('SELECT mode'))return [{mode,delivery_context:deliveryContext,staff_review_reason:review}];
     if(q.includes('SET delivery_context=NULL')){deliveryContext=null;if(review==='Delivery quote')review=null;return [];}
     if(q.includes('SET delivery_context=')){deliveryContext=JSON.parse(v[0]);if(review!=='Wholesale enquiry')review=deliveryContext.method?'Delivery quote':review==='Delivery quote'?null:review;return [];}
@@ -246,3 +247,40 @@ test('DBK183G visually identified out-of-stock item is reviewed without cart mut
  try{global.fetch=async(url,opts)=>{assert.match(url,/api.openai.com/);const body=JSON.parse(opts.body);const choices=body.input[0].content.filter(x=>x.type==='input_image').slice(1);const i=choices.findIndex(x=>x.image_url.includes('caladium-sold'));assert.ok(i>=0);return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({matches:[i+1]})}]}]});};const h=harness([item]);const r=await h.answer('Can I get this?',{query:'artificial plant',searchTerms:['caladium plant'],image:{mime:'image/png',data:'fixture'}});assert.match(r.reply,/Caladium Plant.*availability is not confirmed.*sales team/);assert.equal(h.review(),'Stock verification');assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}finally{global.fetch=original;if(old===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=old;}
 });
 test('DBK183G mixed enquiry preserves available product and flags named unavailable product for staff',async()=>{const h=harness([{id:'sold-vase',name:'Long Corn Vase',slug:'long-corn',price:350,stockQuantity:0,variants:false}]);const r=await h.say('Long corn vase and artificial pampas grass');assert.match(r,/Artificial Pampas Grass/);assert.match(r,/Long Corn Vase.*availability not confirmed/);assert.equal(h.review(),'Stock verification');assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);});
+
+
+test('DBK183H cart menu actions are contextual and never silently duplicate an item or send an STK',async()=>{
+ const h=harness();await h.say('SEARCH glue sticks');await h.say('Add to cart');const added=await h.say('One');
+ assert.match(added,/1\. Place my order/);assert.match(added,/2\. Show my cart/);assert.match(added,/3\. Remove an item/);assert.match(added,/4\. Add more/);assert.match(added,/5\. Checkout/);
+ assert.match(await h.say('2'),/Current cart/);assert.equal(h.cart()[0].quantity,1);
+ assert.match(await h.say('3'),/Which cart item/);assert.equal(h.cart().length,1);
+ await h.say('show my cart');assert.match(await h.say('4'),/Your cart is unchanged/);assert.equal(h.cart()[0].quantity,1);
+ await h.say('show my cart');assert.match(await h.say('5'),/Your order total/);assert.equal(h.stats().calls,0);
+});
+test('DBK183H add to cart preserves old purchase phrase outside the cart menu',async()=>{
+ const h=harness();await h.say('SEARCH glue sticks');await h.say('Add to cart');await h.say('One');assert.equal(h.cart()[0].quantity,1);
+ assert.match(await h.say('Add to cart'),/Your cart is unchanged/);assert.equal(h.cart()[0].quantity,1);
+});
+test('DBK183H Sheng and typo checkout aliases still require separate payment consent',async()=>{
+ for(const phrase of ['wacha nilipie hii','chekout','i wanna pay','nataka kupay','weka order']){const h=harness();h.setCart();assert.match(await h.say(phrase),/Your order total/);assert.equal(h.stats().calls,0);}
+ const h=harness();h.setCart();assert.match(await h.say('nionyeshe kikapu'),/Current cart/);assert.match(await h.say('toa item 1'),/removed/);assert.equal(h.cart().length,0);
+});
+test('DBK183H website order support is scoped to sender and does not route receipts to product search',async()=>{
+ const a=process.env.DBK64_ONLINE_READS,b=process.env.DBK65_ONLINE_OPERATIONS_READS;process.env.DBK64_ONLINE_READS='YES';process.env.DBK65_ONLINE_OPERATIONS_READS='YES';
+ try{const own={owner:wa,order_number:'DBK-COM-9001-2026',reference:'DBK64-1234567890123-abcdef0123',amount_minor:10000,payment_status:'PAID',stock_status:'COMMITTED',fulfilment_status:'packed'};
+ const h=harness([],{onlineOrders:[own,{...own,owner:'254700000000',order_number:'DBK-COM-9002-2026',amount_minor:999999}]});
+ assert.match(await h.say('I made an order via the website.'),/DBK-COM-9001-2026.*KES 100.*packed/);
+ const r=await h.answer('',{query:'pampas grass',documentType:'order_confirmation',orderReference:own.order_number});assert.match(r.reply,/packed/);assert.equal(r.images,undefined);assert.equal(h.cart().length,0);
+ assert.match(await h.say('Good morning'),/DBK-COM-9001-2026/);
+ assert.match(await h.say('DBK-COM-9002-2026'),/couldn’t verify/);assert.doesNotMatch(await h.say('DBK-COM-9002-2026'),/9,999/);
+ assert.match(await h.say('Kindly can I get a personalized response?'),/handed this chat/);assert.equal(h.stats().mode,'human');assert.equal(h.stats().calls,0);
+ }finally{if(a===undefined)delete process.env.DBK64_ONLINE_READS;else process.env.DBK64_ONLINE_READS=a;if(b===undefined)delete process.env.DBK65_ONLINE_OPERATIONS_READS;else process.env.DBK65_ONLINE_OPERATIONS_READS=b;}
+});
+test('DBK183H payment screenshot is never proof of payment and lookup failure goes to staff',async()=>{const h=harness();const r=await h.answer('',{query:'pampas grass',documentType:'payment_receipt'});assert.match(r.reply,/existing order enquiry/);assert.equal(r.images,undefined);assert.equal(h.review(),'Existing order support');assert.equal(h.stats().calls,0);});
+test('DBK183H existing order followup does not trap a customer in support after choosing to shop again',async()=>{
+ const h=harness();await h.say('I made an order via the website');assert.equal(h.review(),'Existing order support');
+ assert.match(await h.say('continue shopping'),/cart is unchanged/);const r=await h.say('Can I get this?',{query:'donut vase'});assert.match(r,/Donut Vase/);assert.doesNotMatch(r,/existing order enquiry/);assert.equal(h.stats().calls,0);
+});
+test('DBK183H menu choice one opens checkout, not a product addition, and quoted Sheng can select a product',async()=>{
+ const h=harness();await h.say('donut vase');assert.match(await h.say('hio ndio',{query:null,imageUrl:'https://cdn.sanity.io/images/project/production/donut.jpg'}),/How many/);assert.match(await h.say('nipee mbili'),/added 2/);assert.match(await h.say('1'),/Your order total/);assert.equal(h.cart()[0].quantity,2);assert.equal(h.stats().calls,0);
+});
