@@ -2,12 +2,16 @@ import 'server-only';
 import {darajaFetch,getDarajaToken} from '@/lib/mpesa/dbk173-transport';
 import {neon} from '@neondatabase/serverless';
 import {getStoreProducts} from '@/sanity/lib/catalog';
-import {whatsappPromotionCatalogue} from '@/lib/product-pricing';
+import {whatsappQuoteCatalogue} from '@/lib/product-pricing';
 import {compareAuthoritativeQuote} from '@/lib/whatsapp/dbk36-stock-check-core';
 import {callbackMetadata,darajaTransactionDate,queryDarajaStkStatus,
   type DarajaStkCallbackPayload} from '@/lib/whatsapp/dbk36-production-daraja';
 import {commitAutomaticallyVerifiedStock} from '@/lib/db/dbk36-fulfillment';
 import {parseCheckout,matchedProviderProof,PROD_REF,cleanError} from '@/lib/whatsapp/dbk36-production-core';
+import {deliveryPaymentsEnabled,fulfilmentConfirmed} from '@/lib/whatsapp/dbk183k-delivery';
+import {countyDeliveryFee} from '@/lib/whatsapp/dbk178-policy';
+import {knownCounty} from '@/lib/whatsapp/dbk165-checkout-intent';
+import {validKnowledge} from '@/lib/whatsapp/dbk155-sales-core';
 import {productionBridgeEnabled} from '@/lib/whatsapp/dbk36-production-auth';
 
 const PINNED_STORE='storeLocation.4fcbd28b74494e7da7176525e63d73f4';
@@ -75,9 +79,21 @@ async function initiateProdStk(phone:string,amount:number,reference:string,cfg:R
   return {checkoutId:output.CheckoutRequestID,merchantId:output.MerchantRequestID};
 }
 /** CHECKOUT creates a quote only. It never charges the customer. */
+// Payment rates must come from the latest approved publication, never fallback prose or model output.
+async function validateDeliveryRate(delivery:{feeKes:number;location:string;county:string}){
+  if(!deliveryPaymentsEnabled())throw new Error('DELIVERY_PAYMENT_DISABLED');
+  if(knownCounty(delivery.location+', '+delivery.county)!==delivery.county)throw new Error('DELIVERY_LOCATION_INVALID');
+  const sql=db(),rows=await sql`SELECT content FROM public.dbk155_knowledge_versions ORDER BY version DESC LIMIT 1`;
+  const content=rows[0]?.content;
+  if(!validKnowledge(content)||countyDeliveryFee(content.delivery,delivery.county)!==delivery.feeKes)throw new Error('DELIVERY_RATE_CHANGED_NO_CHARGE');
+  // Live stock and intake gates must be on before accepting delivery money.
+  const gates=await sql`SELECT 1 AS ready FROM public.dbk51_stock_engine_config s JOIN public.dbk62_cutover_config c USING(singleton) JOIN public.dbk69_inventory_config i USING(singleton) JOIN public.dbk36_wa_paid_intake_config p USING(singleton) WHERE s.singleton AND s.writes_enabled AND s.seed_fingerprint IS NOT NULL AND c.enabled AND c.sanity_stock_frozen AND c.all_stock_writers_switched AND c.provider_callbacks_ready AND i.enabled AND p.enabled AND c.reconciliation_fingerprint=s.seed_fingerprint`;
+  if(gates.length!==1)throw new Error('DELIVERY_SETTLEMENT_NOT_READY');
+}
 export async function createProductionCheckout(raw:unknown){
   const input=parseCheckout(raw);
   if(!input)throw new Error('CHECKOUT_REQUEST_INVALID');
+  if(input.delivery)await validateDeliveryRate(input.delivery);
   if(process.env.DBK36_WA_STORE_LOCATION_ID!==PINNED_STORE)
     throw new Error('PRODUCTION_STORE_PIN_INVALID');
   // Never use an unchecked cart price to open a payment quote.
@@ -85,20 +101,20 @@ export async function createProductionCheckout(raw:unknown){
   const lines=input.cart.map(x=>({productId:x.productId,variantId:x.variantId,
     quantity:x.quantity,subtotal:x.subtotalMinor/100}));
   if(lines.some(x=>!Number.isSafeInteger(x.subtotal))||!compareAuthoritativeQuote(
-    {reference:input.reference,amountKes:input.amountKes,lines},whatsappPromotionCatalogue(catalogue),storeStock))
+    {reference:input.reference,amountKes:input.amountKes-(input.delivery?.feeKes??0),lines},whatsappQuoteCatalogue(catalogue,lines),storeStock))
     throw new Error('LIVE_STORE_PRICE_OR_STOCK_NOT_VERIFIED');
   const sql=db();
   await sql`UPDATE public.dbk36_wa_prod_payment_orders
     SET status='cancelled',last_error_code='QUOTE_EXPIRED',updated_at=now()
     WHERE wa_id=${input.waId} AND status='quoted' AND expires_at<=now()`;
-  const existing=await sql`SELECT reference,status,amount_kes,cart_snapshot FROM public.dbk36_wa_prod_payment_orders
+  const existing=await sql`SELECT reference,status,amount_kes,cart_snapshot,fulfillment_mode,delivery_fee_kes,delivery_location,delivery_county FROM public.dbk36_wa_prod_payment_orders
     WHERE wa_id=${input.waId} AND checkout_abandoned_at IS NULL AND status IN ('quoted','starting','prompt_sent','review_required')
     ORDER BY CASE WHEN status IN ('starting','prompt_sent','review_required') THEN 0 ELSE 1 END,created_at DESC LIMIT 1`;
   if(existing.length){
     const previous=existing[0];
     if(previous.status==='quoted'){
       const canonical=(x:unknown)=>Array.isArray(x)?x.map(l=>[String(l.productId),String(l.variantId||''),Number(l.quantity),Number(l.subtotalMinor)]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))):[];
-      if(Number(previous.amount_kes)!==input.amountKes||JSON.stringify(canonical(previous.cart_snapshot))!==JSON.stringify(canonical(input.cart)))throw new Error('ACTIVE_QUOTE_MISMATCH');
+      if((previous.fulfillment_mode??'pickup')!==(input.fulfillment??'pickup')||Number(previous.delivery_fee_kes??0)!==(input.delivery?.feeKes??0)||(previous.delivery_location??null)!==(input.delivery?.location??null)||(previous.delivery_county??null)!==(input.delivery?.county??null)||Number(previous.amount_kes)!==input.amountKes||JSON.stringify(canonical(previous.cart_snapshot))!==JSON.stringify(canonical(input.cart)))throw new Error('ACTIVE_QUOTE_MISMATCH');
     }
     return {reference:previous.reference,status:previous.status,amountKes:previous.amount_kes,existing:true};
   }
@@ -109,8 +125,8 @@ export async function createProductionCheckout(raw:unknown){
     LIMIT 1`;
   if(unresolved.length)throw new Error('ABANDONED_CART_REVIEW_REQUIRED');
   const rows=await sql`INSERT INTO public.dbk36_wa_prod_payment_orders
-    (reference,wa_id,amount_kes,cart_snapshot,status)
-    VALUES(${input.reference},${input.waId},${input.amountKes},${JSON.stringify(input.cart)}::jsonb,'quoted')
+    (reference,wa_id,amount_kes,cart_snapshot,status,fulfillment_mode,delivery_fee_kes,delivery_location,delivery_county,delivery_confirmed_at)
+    VALUES(${input.reference},${input.waId},${input.amountKes},${JSON.stringify(input.cart)}::jsonb,'quoted',${input.fulfillment??'pickup'},${input.delivery?.feeKes??0},${input.delivery?.location??null},${input.delivery?.county??null},CASE WHEN ${!!input.delivery} THEN now() ELSE NULL END)
     ON CONFLICT(reference) DO NOTHING RETURNING reference`;
   if(rows.length!==1)throw new Error('QUOTE_CONFLICT_NO_PAYMENT_SENT');
   return {reference:input.reference,status:'quoted',amountKes:input.amountKes,existing:false};
@@ -119,7 +135,7 @@ export async function productionCustomerOrder(waId:string){
   if(!/^254(?:7|1)\d{8}$/.test(waId))throw new Error('PHONE_INVALID');
   const sql=db();
   const rows=await sql`SELECT reference,status,amount_kes,expires_at,pickup_confirmed_at,
-    receipt,stock_state,cart_snapshot,payer_phone FROM public.dbk36_wa_prod_payment_orders
+    receipt,stock_state,cart_snapshot,payer_phone,fulfillment_mode,delivery_fee_kes,delivery_location,delivery_county,delivery_confirmed_at FROM public.dbk36_wa_prod_payment_orders
     WHERE wa_id=${waId} AND checkout_abandoned_at IS NULL ORDER BY CASE WHEN status IN ('starting','prompt_sent','review_required') THEN 0 ELSE 1 END,created_at DESC LIMIT 1`;
   return rows[0]||null;
 }
@@ -127,12 +143,12 @@ export async function confirmProductionPickup(waId:string){
   const sql=db();
   const updated=await sql`UPDATE public.dbk36_wa_prod_payment_orders
     SET pickup_confirmed_at=now(),payer_phone=NULL,updated_at=now() WHERE wa_id=${waId}
-    AND status='quoted' AND expires_at>now() RETURNING reference,amount_kes,payer_phone`;
+    AND status='quoted' AND fulfillment_mode='pickup' AND expires_at>now() RETURNING reference,amount_kes,payer_phone,fulfillment_mode`;
   return updated[0]||null;
 }
 export async function suspendProductionPickup(waId:string,reference:string){
   const sql=db();
-  const rows=await sql`UPDATE public.dbk36_wa_prod_payment_orders SET pickup_confirmed_at=NULL,payer_phone=NULL,updated_at=now()
+  const rows=await sql`UPDATE public.dbk36_wa_prod_payment_orders SET pickup_confirmed_at=NULL,delivery_confirmed_at=NULL,payer_phone=NULL,updated_at=now()
     WHERE reference=${reference} AND wa_id=${waId} AND status='quoted' RETURNING reference`;
   return rows.length===1;
 }
@@ -190,8 +206,8 @@ export async function selectProductionPayer(waId:string,reference:string,payer:s
   if(payer!==waId&&process.env.DBK178_ALTERNATE_PAYER_ENABLED!=='YES')throw new Error('ALTERNATE_PAYER_DISABLED');
   const sql=db();
   const rows=await sql`UPDATE public.dbk36_wa_prod_payment_orders SET payer_phone=${payer},updated_at=now()
-    WHERE reference=${reference} AND wa_id=${waId} AND status='quoted' AND pickup_confirmed_at IS NOT NULL AND expires_at>now()
-    RETURNING reference,amount_kes,payer_phone`;
+    WHERE reference=${reference} AND wa_id=${waId} AND status='quoted' AND (pickup_confirmed_at IS NOT NULL OR (fulfillment_mode='delivery' AND delivery_confirmed_at IS NOT NULL AND ${deliveryPaymentsEnabled()})) AND expires_at>now()
+    RETURNING reference,amount_kes,payer_phone,fulfillment_mode,delivery_fee_kes,delivery_location,delivery_county,delivery_confirmed_at`;
   if(rows.length!==1)throw new Error('PAYER_QUOTE_CHANGED');
   return rows[0];
 }
@@ -206,16 +222,18 @@ export async function payProductionCheckout(waId:string,expected?:{reference:str
   const reference=String(order.reference),amount=Number(order.amount_kes),payer=String(order.payer_phone??waId);
   if(!/^254[17]\d{8}$/.test(payer)|| (payer!==waId&&(!expected||process.env.DBK178_ALTERNATE_PAYER_ENABLED!=='YES'))||
     (expected&&(expected.reference!==reference||expected.payer!==payer)))throw new Error('PAYER_QUOTE_CHANGED');
-  if(!order.pickup_confirmed_at)throw new Error('PICKUP_CONFIRMATION_REQUIRED');
+  if(!fulfilmentConfirmed(order))throw new Error('PICKUP_CONFIRMATION_REQUIRED');
   if(new Date(String(order.expires_at)).getTime()<=Date.now())throw new Error('QUOTE_EXPIRED');
   const cart=order.cart_snapshot as Array<{productId:string;variantId:string;quantity:number;subtotalMinor:number}>;
-  const parsed=parseCheckout({reference,waId,amountKes:amount,cart,fulfillment:'pickup'});
+  const delivery=order.fulfillment_mode==='delivery'?{feeKes:Number(order.delivery_fee_kes),location:String(order.delivery_location||''),county:String(order.delivery_county||'')}:undefined;
+  const parsed=parseCheckout({reference,waId,amountKes:amount,cart,fulfillment:order.fulfillment_mode??'pickup',...(delivery?{delivery}:{})});
   if(!parsed)throw new Error('CHECKOUT_SNAPSHOT_INVALID');
+  if(parsed.delivery)await validateDeliveryRate(parsed.delivery);
   const [catalogue,storeStock]=await Promise.all([getStoreProducts('ecommerce'),getStoreProducts('pos',PINNED_STORE)]);
   const lines=parsed.cart.map(x=>({productId:x.productId,variantId:x.variantId,
     quantity:x.quantity,subtotal:x.subtotalMinor/100}));
   if(lines.some(x=>!Number.isSafeInteger(x.subtotal))||!compareAuthoritativeQuote(
-    {reference,amountKes:amount,lines},whatsappPromotionCatalogue(catalogue),storeStock))
+    {reference,amountKes:amount-(parsed.delivery?.feeKes??0),lines},whatsappQuoteCatalogue(catalogue,lines),storeStock))
     throw new Error('LIVE_STOCK_CHANGED_NO_CHARGE');
   const sql=db();
   // OAuth is read-only: do it before claiming the irreversible STK attempt.
@@ -223,7 +241,11 @@ export async function payProductionCheckout(waId:string,expected?:{reference:str
   const token=await productionToken(reference,cfg);
   const claims=await sql`UPDATE public.dbk36_wa_prod_payment_orders
     SET status='starting',payer_phone=${payer},updated_at=now() WHERE reference=${reference} AND wa_id=${waId}
-    AND status='quoted' AND pickup_confirmed_at IS NOT NULL AND expires_at>now()
+    AND status='quoted' AND ((fulfillment_mode='pickup' AND pickup_confirmed_at IS NOT NULL) OR (fulfillment_mode='delivery' AND delivery_confirmed_at IS NOT NULL AND ${deliveryPaymentsEnabled()})) AND expires_at>now()
+    AND fulfillment_mode=${parsed.fulfillment} AND delivery_fee_kes=${parsed.delivery?.feeKes??0}
+    AND delivery_location IS NOT DISTINCT FROM ${parsed.delivery?.location??null} AND delivery_county IS NOT DISTINCT FROM ${parsed.delivery?.county??null}
+    AND cart_snapshot=${JSON.stringify(parsed.cart)}::jsonb
+    AND (SELECT coalesce(jsonb_agg(jsonb_build_array(c.product_id,c.variant_id,c.quantity) ORDER BY c.product_id,c.variant_id),'[]'::jsonb) FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId})=(SELECT jsonb_agg(jsonb_build_array(x->>'productId',x->>'variantId',(x->>'quantity')::integer) ORDER BY x->>'productId',x->>'variantId') FROM jsonb_array_elements(${JSON.stringify(parsed.cart)}::jsonb) x)
     AND coalesce(payer_phone,wa_id)=${payer} AND amount_kes=${amount}
     AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders recent
       WHERE recent.reference<>${reference} AND (coalesce(recent.payer_phone,recent.wa_id)=${payer} OR recent.wa_id=${waId})

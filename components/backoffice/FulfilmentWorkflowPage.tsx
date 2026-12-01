@@ -35,7 +35,7 @@ type OnlineJob = {
   paymentStatus: string; status: string; stockReady: boolean;
   total: number; items: Array<{name:string;quantity:number}>;
   stage:Stage|null;assignedStaffId:string;assignedStaffName:string;
-  channel?:'ONLINE'|'WHATSAPP'; packingItems?:PackingLine[];
+  channel?:'ONLINE'|'WHATSAPP'; packingItems?:PackingLine[]; fulfillmentMode?:'pickup'|'delivery'; deliveryLocation?:string; deliveryFee?:number;
 };
 const onlineTransitions: Record<string, {status:string;label:string}> = {
   paid: {status: "processing", label: "Start processing"},
@@ -256,7 +256,7 @@ export default function FulfilmentWorkflowPage({whatsappOnly=false}:{whatsappOnl
     const next=job.channel==='WHATSAPP'
       ? (job.stage==='PRODUCTION' ? {status:'PACKAGING',label:'Complete production'}
         : job.stage==='PACKAGING' ? {status:'DELIVERY',label:'Complete packing'}
-        : job.stage==='DELIVERY' ? {status:'DONE',label:'Confirm collection / handover'} : undefined)
+        : job.stage==='DELIVERY' ? {status:'DONE',label:job.fulfillmentMode==='delivery'?'Confirm delivery / handover':'Confirm collection / handover'} : undefined)
       : onlineTransitions[job.status];
     if (!next || !job.stockReady) return;
     if ((next.status === "dispatched" || next.status==='DONE') &&
@@ -498,13 +498,14 @@ export default function FulfilmentWorkflowPage({whatsappOnly=false}:{whatsappOnl
                 const next = job.channel==='WHATSAPP'
                   ? (job.stage==='PRODUCTION' ? {status:'PACKAGING',label:'Complete production'}
                     : job.stage==='PACKAGING' ? {status:'DELIVERY',label:'Complete packing'}
-                    : job.stage==='DELIVERY' ? {status:'DONE',label:'Confirm collection / handover'} : undefined)
+                    : job.stage==='DELIVERY' ? {status:'DONE',label:job.fulfillmentMode==='delivery'?'Confirm delivery / handover':'Confirm collection / handover'} : undefined)
                   : onlineTransitions[job.status];
                 return <article key={job.id} className="rounded-xl border hairline bg-[var(--paper)] p-4">
                   <p className="break-all text-sm font-semibold">{job.orderNumber} <span className="text-[10px] font-normal">· {job.channel==='WHATSAPP'?'WhatsApp':'Online'}</span></p>
                   <p className="mt-1 break-all text-[10px] text-[var(--muted)]">Payment reference: {job.reference}</p>
                   <p className="mt-2 text-xs">{job.customerName} · {job.storeLocationName || "Unassigned store"}</p>
                   <p className="mt-1 text-xs font-semibold">{formatMoney(job.total)} · {onlineStatusLabel(job.status)}</p>
+                  {job.channel==='WHATSAPP' && <p className="mt-2 text-xs font-semibold break-words">{job.fulfillmentMode==='delivery'?`Standard delivery: ${job.deliveryLocation} · ${formatMoney(job.deliveryFee??0)}`:'Store collection'}</p>}
                   <div className="mt-2 text-xs text-[var(--muted)]">{whatsappOnly?<WhatsAppPackingItems items={job.packingItems} compact/>:job.items.map((item, i) => <p key={i}>{item.quantity}× {item.name}</p>)}</div>
                   {job.stage && <p className="mt-2 text-xs font-semibold">{stageLabel(job.stage)} · {job.assignedStaffName || 'Unassigned'}</p>}
                   {viewer?.manager && job.stage && (job.channel==='WHATSAPP'?whatsappEnabled:onlineAssignmentsEnabled) && job.stockReady && <div className="mt-3 flex flex-wrap items-center gap-2">

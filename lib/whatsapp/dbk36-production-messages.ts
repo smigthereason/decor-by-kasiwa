@@ -26,7 +26,7 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
       if(!(phone.test(wa)||bsuid.test(wa))||!/^wamid\.[\w:=+/.-]{8,200}$/.test(messageId))continue;
       const mediaId=m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||''))?String(m.image?.id):null;
       const txt=String(mediaId?m.image?.caption||'':m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||'').trim().slice(0,500);
-      const restart=!mediaId&&/^(?:bot|start shopping)[.!]*$/i.test(txt);
+      const restart=!mediaId&&/^(?:bot|start shopping|continue with kasiwa|resume shopping|talk to kasiwa|endelea na kasiwa|tuendelee na kasiwa)[.!]*$/i.test(txt);
       const contextId=/^wamid\.[\w:=+/.-]{8,200}$/.test(String(m.context?.id||''))?String(m.context?.id):null;
       if(!txt&&!mediaId)continue;
       // The upsert locks this conversation until the message is inserted. Inbound

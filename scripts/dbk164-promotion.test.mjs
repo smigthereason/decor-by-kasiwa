@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
-import {bulkPromotionActive,bulkPromotionUnitPrice,getActiveSaleUnitPrice,getQuantityUnitPrice,getPriceComparison,whatsappPromotionPrice,whatsappPromotionCatalogue} from '../lib/product-pricing.ts';
+import {bulkPromotionActive,bulkPromotionUnitPrice,getActiveSaleUnitPrice,getQuantityUnitPrice,getPriceComparison,whatsappPromotionPrice,whatsappPromotionCatalogue,getWholesaleTier,whatsappQuantityUnitPrice,whatsappQuoteCatalogue} from '../lib/product-pricing.ts';
 import {compareAuthoritativeQuote} from '../lib/whatsapp/dbk36-stock-check-core.ts';
 const active={startsAt:'2000-01-01T00:00:00+03:00',endsAt:'2099-01-01T00:00:00+03:00'};
 const inactive={startsAt:'2098-01-01T00:00:00+03:00',endsAt:'2099-01-01T00:00:00+03:00'};
@@ -58,7 +58,7 @@ test('actual WhatsApp catalogue adapter prices live product variants, leaves cac
  const source=readFileSync(new URL('../lib/whatsapp/dbk36-production-chat.ts',import.meta.url),'utf8');
  const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const m={exports:{}};
- const mocks={'../product-pricing':{whatsappPromotionPrice},'./dbk155-sales-core':{productImage:()=>undefined},'../dbk164-promotion-server':{promotionCacheKey:()=> 'off'}};
+ const mocks={'../product-pricing':{whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice},'./dbk155-sales-core':{productImage:()=>undefined},'../dbk164-promotion-server':{promotionCacheKey:()=> 'off'}};
  new Function('require','module','exports',compiled)(k=>mocks[k]||{},m,m.exports);
  const sourceProduct={...raw,id:'mirror',name:'Mirror',slug:'mirror',stockQuantity:4,variants:[{id:'gold',title:'Gold',price:5000,stockQuantity:2},{id:'white',title:'White',stockQuantity:2}]};
  const item=m.exports.catalogueItem(sourceProduct);
@@ -87,4 +87,28 @@ test('DBK167 exceptions are limited to the approved Black Friday campaign and in
  assert.match(m.exports.promotionCacheKey(Date.parse(env.DBK164_PROMOTION_START)),/dbk167-tier20-v1$/);
  assert.equal(m.exports.promotionCacheKey(Date.parse(env.DBK164_PROMOTION_END)),'off');
  env.DBK164_PROMOTION_START='2026-11-27T01:00:00+03:00';assert.equal(m.exports.configuredBulkPromotion().selected20Names,undefined);
+});
+
+
+test('DBK183K V2 wholesale cache and live quote use the same tier without stacking',()=>{
+ const p={id:'portrait',slug:'a4-portraits',price:250,variants:[{id:'personal',price:250,stockQuantity:20}],stockQuantity:20};
+ for(const [quantity,unit] of [[4,250],[5,200],[6,200]]){
+   assert.equal(whatsappQuantityUnitPrice(p,quantity,250),unit);
+   const lines=[{productId:p.id,variantId:'personal',quantity,subtotal:unit*quantity}];
+   const catalogue=whatsappQuoteCatalogue([p],lines);
+   assert.equal(compareAuthoritativeQuote({reference:'DBKWA1234567',amountKes:unit*quantity,lines},catalogue,[p]),true);
+   assert.equal(compareAuthoritativeQuote({reference:'DBKWA1234567',amountKes:unit*quantity+quantity,lines:[{...lines[0],subtotal:(unit+1)*quantity}]},catalogue,[p]),false);
+ }
+ assert.equal(whatsappQuantityUnitPrice(p,6,175),175);
+ assert.equal(whatsappQuantityUnitPrice({slug:'other',wholesalePrice:150,wholesaleMinQuantity:3},3,200),150);
+ assert.equal(whatsappQuantityUnitPrice({slug:'other'},6,250),250);
+});
+
+
+test('DBK183K V2 different variants cannot borrow each other’s wholesale quantity',()=>{
+ const p={id:'portrait',slug:'a4-portraits',price:250,variants:[{id:'personal',price:250,stockQuantity:20},{id:'art',price:250,stockQuantity:20}]};
+ const lines=[{productId:p.id,variantId:'personal',quantity:1,subtotal:250},{productId:p.id,variantId:'art',quantity:5,subtotal:1000}];
+ const prices=whatsappQuoteCatalogue([p],lines);
+ assert.deepEqual(prices[0].variants.map(v=>v.price),[250,200]);
+ assert.equal(compareAuthoritativeQuote({reference:'DBKWA1234567',amountKes:1250,lines},prices,[p]),true);
 });

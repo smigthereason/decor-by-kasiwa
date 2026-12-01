@@ -31,8 +31,20 @@ test('DBK183G model gets bounded read-only catalogue tools and cannot call cart/
  const model=load('lib/whatsapp/dbk156-shopping-ai.ts',{'server-only':{},'./dbk155-sales-core':core,'./dbk155-knowledge':{getPublishedKnowledge:async()=>core.defaultKnowledge},'./dbk166-sales-recovery':recovery});
  const original=global.fetch,old=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='mock';let count=0;
  try{global.fetch=async(url,opts)=>{assert.match(url,/api.openai.com/);const body=JSON.parse(opts.body);assert.equal(body.store,false);assert.equal(body.model,'gpt-4.1-mini');assert.deepEqual(body.tools.map(t=>t.name),['search_catalogue','get_product_details','list_catalogue_categories']);if(count++===0){assert.equal(body.parallel_tool_calls,false);return Response.json({output:[{type:'function_call',name:'search_catalogue',call_id:'call_catalogue',arguments:JSON.stringify({query:'A3'})}]});}
- const result=body.input.find(x=>x.type==='function_call_output');assert.equal(result.call_id,'call_catalogue');assert.deepEqual(JSON.parse(result.output).map(x=>x.id),['A3']);assert.equal(body.tool_choice,'none');return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'search',query:'A3 picture frame',option:0,message:''})}]}]});};
+ const result=body.input.find(x=>x.type==='function_call_output');assert.equal(result.call_id,'call_catalogue');assert.deepEqual(JSON.parse(result.output).map(x=>x.id),['A3']);assert.equal(body.tool_choice,'auto');return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'search',query:'A3 picture frame',option:0,message:''})}]}]});};
  assert.equal((await model.planShopping('can I see A3',[],[],'',products)).query,'A3 picture frame');assert.equal(count,2);
  }finally{global.fetch=original;if(old===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=old;}
 });
 test('DBK183G model tool results cannot broaden explicit A3 size to A2 even with generic secondary query',()=>{assert.deepEqual(recovery.discoveryCandidates(['A3 picture frame','picture frame'],products,12).map(p=>p.id),['A3']);});
+
+
+test('DBK183K catalogue planner may try a second read-only search but cannot request further tools',async()=>{
+ const model=load('lib/whatsapp/dbk156-shopping-ai.ts',{'server-only':{},'./dbk155-sales-core':core,'./dbk155-knowledge':{getPublishedKnowledge:async()=>core.defaultKnowledge},'./dbk166-sales-recovery':recovery});
+ const original=global.fetch,old=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='mock';let count=0;
+ try{global.fetch=async(_url,opts)=>{const body=JSON.parse(opts.body);assert.equal(body.store,false);assert.equal(body.parallel_tool_calls,false);count++;
+ if(count===1)return Response.json({output:[{type:'function_call',name:'search_catalogue',call_id:'first',arguments:JSON.stringify({query:'unicorn'})}]});
+ if(count===2){assert.equal(body.tool_choice,'auto');assert.deepEqual(JSON.parse(body.input.find(x=>x.call_id==='first'&&x.type==='function_call_output').output),[]);return Response.json({output:[{type:'function_call',name:'search_catalogue',call_id:'second',arguments:JSON.stringify({query:'A3 picture frame'})}]});}
+ assert.equal(body.tool_choice,'none');assert.equal(body.input.filter(x=>x.type==='function_call_output').length,2);assert.deepEqual(JSON.parse(body.input.find(x=>x.call_id==='second'&&x.type==='function_call_output').output).map(x=>x.id),['A3']);return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'search',query:'A3 picture frame',option:0,message:''})}]}]});};
+ assert.equal((await model.planShopping('can you find my frame',[],[],'',products)).query,'A3 picture frame');assert.equal(count,3);
+ }finally{global.fetch=original;if(old===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=old;}
+});

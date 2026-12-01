@@ -16,7 +16,7 @@ export async function dbk136ListWhatsappJobs(storeId?:string) {
   const sql = db();
   const rows=await sql`SELECT w.reference,w.order_number,w.stage,w.assigned_staff_id,w.assigned_staff_name,
       f.store_id,f.cart_snapshot,f.stock_state,
-      p.wa_id,p.amount_minor,p.paid_at,p.created_at
+      p.wa_id,p.amount_minor,p.paid_at,p.created_at,o.fulfillment_mode,o.delivery_fee_kes,o.delivery_location,o.delivery_county
     FROM public.dbk136_wa_workflow w
     JOIN public.dbk36_wa_stock_fulfillment f ON f.reference=w.reference
     JOIN public.dbk36_wa_paid_intake p ON p.reference=w.reference
@@ -36,6 +36,7 @@ export async function dbk136ListWhatsappJobs(storeId?:string) {
       orderDate:new Date(String(r.paid_at||r.created_at)).toISOString(),
       paymentStatus:'paid',status: stage==='PRODUCTION'?'paid':stage==='PACKAGING'?'picking':'packed',
       stockReady:true,total:Number(r.amount_minor)/100,
+      fulfillmentMode:r.fulfillment_mode==='delivery'?'delivery':'pickup',deliveryFee:Number(r.delivery_fee_kes??0),deliveryLocation:r.fulfillment_mode==='delivery'?`${r.delivery_location}, ${r.delivery_county} County`:'',
       items:lines.map((line:Record<string,unknown>)=>({
         name:String(line.name||line.productName||line.productId||'Product'),
         quantity:Number(line.quantity||1),

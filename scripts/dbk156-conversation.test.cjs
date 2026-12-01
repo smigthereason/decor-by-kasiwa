@@ -33,7 +33,7 @@ test('actual chat: AI search, photo, price and purchase preserve product context
     if(q.includes('INSERT INTO public.dbk155_wa_shortlists')){shortlist=JSON.parse(values[1]);return [];}
     if(q.includes('INSERT INTO public.dbk36_wa_carts')){viewed=values[1];return [];}
     if(q.includes('SELECT last_viewed_product_id'))return [{last_viewed_product_id:viewed}];
-    if(q.includes('INSERT INTO public.dbk36_wa_cart_items')){cartWrites++;cartRow={product_id:values[1],quantity:values[2],variant_id:values[3]};return [{quantity:1}];}
+    if(q.includes('INSERT INTO public.dbk36_wa_cart_items')){cartWrites++;cartRow={product_id:values[1],quantity:values[2],variant_id:values[3]};return [{quantity:cartRow.quantity}];}
     throw Error('Unexpected SQL: '+q);
   };
   function load(file){if(cache.has(file))return cache.get(file);const m={exports:{}};cache.set(file,m.exports);

@@ -104,6 +104,25 @@ export function whatsappPromotionCatalogue<T extends PriceableProduct & { varian
   } : product);
 }
 
+/** Apply a verified quantity tier to an already resolved WhatsApp selling price.
+ * Never apply the campaign twice or increase a cheaper variant price. */
+export function whatsappQuantityUnitPrice(product: PriceableProduct, quantity: number, sellingPrice: number) {
+  const tier = getWholesaleTier(product);
+  return tier && Number.isSafeInteger(quantity) && quantity >= tier.wholesaleMinQuantity &&
+    Number.isFinite(tier.wholesalePrice) && tier.wholesalePrice > 0
+    ? Math.min(sellingPrice, tier.wholesalePrice) : sellingPrice;
+}
+
+/** Resolve each product's current price at the exact quoted quantity before live stock validation. */
+export function whatsappQuoteCatalogue<T extends PriceableProduct & {id: string; variants?: Array<{id: string; price?: number}>}>(products: T[], lines: Array<{productId: string; variantId?: string; quantity: number}>): T[] {
+  const key = (productId: string, variantId = '') => JSON.stringify([productId, variantId]);
+  const quantities = new Map(lines.map(line => [key(line.productId, line.variantId), line.quantity]));
+  return whatsappPromotionCatalogue(products).map(product => ({...product,
+    price: whatsappQuantityUnitPrice(product, quantities.get(key(product.id)) ?? 0, Number(product.price || 0)),
+    variants: product.variants?.map(variant => ({...variant,
+      price: whatsappQuantityUnitPrice(product, quantities.get(key(product.id, variant.id)) ?? 0, variant.price ?? Number(product.price || 0))}))}));
+}
+
 export function getPriceComparison(product: PriceableProduct, variantPrice?: number) {
   const retailPrice = getRetailUnitPrice(product, variantPrice);
   const sellingPrice = getActiveSaleUnitPrice(product, variantPrice);

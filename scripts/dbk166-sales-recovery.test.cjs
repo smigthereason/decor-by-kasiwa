@@ -12,7 +12,7 @@ function harness(extra=[],config={}){let catalogue=[...products,...extra];let sy
     if(q.includes('FROM public.dbk36_wa_messages')&&q.includes('SELECT message_text'))return [];
     if(q.includes('SELECT id FROM public.dbk36_wa_messages'))return [{id:'old-inbound'}];
     if(q.includes('FROM public.dbk159_wa_outbound'))return last?[{message_text:last}]:[];
-    if(q.includes('SELECT content'))return [{content:Object.fromEntries(['tone','business','delivery','returns','payments','products','examples','handover'].map(k=>[k,k==='delivery'?'Tharaka-Nithi = 250 Shillings\nNairobi = 150 Shillings\nMachakos = 200 Shillings':'test']))}];
+    if(q.includes('SELECT content'))return [{content:Object.fromEntries(['tone','business','delivery','returns','payments','products','examples','handover'].map(k=>[k,k==='delivery'?'Tharaka-Nithi = 250 Shillings\nNairobi = 150 Shillings\nKiambu = 150 Shillings\nMachakos = 200 Shillings':'test']))}];
     if(q.includes("SET mode='human'")){mode='human';return [];}
     if(q.includes('SELECT products_json'))return [{products_json:catalogue,synced_at:syncedAt}];
     if(q.includes('INSERT INTO public.dbk36_wa_catalogue_cache')){catalogue=JSON.parse(v[0]);syncedAt=new Date().toISOString();return [{synced_at:syncedAt}];}
@@ -32,11 +32,12 @@ function harness(extra=[],config={}){let catalogue=[...products,...extra];let sy
     if(q.includes('UPDATE public.dbk36_wa_carts')){viewed=v[0];return [];}
     if(q.includes('SELECT last_viewed_product_id'))return [{last_viewed_product_id:viewed}];
     if(q.includes('DELETE FROM public.dbk36_wa_cart_items')){cartRows=q.includes('product_id<>')?cartRows.filter(r=>r.product_id===v[1]):q.includes('product_id=')?cartRows.filter(r=>r.product_id!==v[1]):[];return [];}
-    if(q.includes('INSERT INTO public.dbk36_wa_cart_items')){const existing=cartRows.find(r=>r.product_id===v[1]);if(existing){if(existing.variant_id!==v[3])return [];existing.quantity+=v[2];return [{quantity:existing.quantity}];}cartRows.push({product_id:v[1],quantity:v[2],variant_id:v[3]});return [{quantity:v[2]}];}
+    if(q.includes('WITH requested AS (SELECT * FROM jsonb_to_recordset')){const updates=JSON.parse(v[0]);if(!updates.every(u=>cartRows.some(r=>r.product_id===u.productId&&r.variant_id===u.variantId&&r.quantity===u.oldQuantity)))return [];for(const u of updates)cartRows.find(r=>r.product_id===u.productId&&r.variant_id===u.variantId).quantity=u.quantity;return updates.map(u=>({product_id:u.productId}));}
+    if(q.includes('INSERT INTO public.dbk36_wa_cart_items')){const existing=cartRows.find(r=>r.product_id===v[1]);if(existing){if(existing.variant_id!==v[3])return [];existing.quantity=q.includes("CASE WHEN excluded.quantity=1")?(v[2]===1?existing.quantity:v[2]):existing.quantity+v[2];return [{quantity:existing.quantity}];}cartRows.push({product_id:v[1],quantity:v[2],variant_id:v[3]});return [{quantity:v[2]}];}
     throw Error('Unexpected SQL: '+q);
   };
-  const payments={reviewCustomerPayment:async()=>{reviewCalls++;if(config.declined){order.status='failed';return {state:'PROVIDER_DECLINED'};}return {state:config.unidentified?'REVIEW_REQUIRED':'CALLBACK_PENDING'};},abandonUnidentifiedCheckout:async(w,ref)=>{assert.equal(w,wa);assert.equal(ref,order.reference);if(!config.unidentified)return false;abandoned=order;order=null;return true;},abandonedCustomerPayment:async()=>abandoned,productionCustomerOrder:async()=>order,cancelProductionQuote:async()=>{if(order?.status==='quoted'){order.status='cancelled';return true;}return false;},createProductionCheckout:async input=>{if(order&&['starting','prompt_sent','review_required'].includes(order.status))return {reference:order.reference,status:order.status,amountKes:order.amount_kes};if(order?.status==='quoted'&&Date.parse(order.expires_at)>Date.now()){if(order.amount_kes!==input.amountKes||JSON.stringify(order.cart_snapshot)!==JSON.stringify(input.cart))throw Error('ACTIVE_QUOTE_MISMATCH');return {reference:order.reference,status:'quoted',amountKes:order.amount_kes};}quotes++;order={reference:input.reference,amount_kes:input.amountKes,status:'quoted',expires_at:new Date(Date.now()+600000).toISOString(),pickup_confirmed_at:null,cart_snapshot:input.cart};return {reference:order.reference,status:'quoted',amountKes:order.amount_kes};},selectProductionPayer:async(w,ref,payer)=>{assert.equal(w,wa);assert.equal(ref,order.reference);assert.equal(order.status,'quoted');order.payer_phone=payer;return order;},suspendProductionPickup:async(w,ref)=>{assert.equal(ref,order.reference);if(order.status!=='quoted')return false;order.pickup_confirmed_at=null;order.payer_phone=null;return true;},confirmProductionPickup:async()=>{if(order?.status!=='quoted')return null;order.pickup_confirmed_at=new Date().toISOString();order.payer_phone=null;return order;},payProductionCheckout:async(w,expected)=>{assert.equal(w,wa);assert.equal(expected.reference,order.reference);assert.equal(expected.payer,order.payer_phone||wa);assert.equal(order.status,'quoted');assert.ok(order.pickup_confirmed_at);calls++;order.status='prompt_sent';return {amountKes:order.amount_kes};}};
-  function load(file){if(cache.has(file))return cache.get(file);const m={exports:{}};cache.set(file,m.exports);const out=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);const req=id=>{if(id==='server-only')return {};if(id==='@neondatabase/serverless')return {neon:()=>db};if(id==='@/sanity/lib/catalog')return {getStoreProducts:async()=>config.live||products};if(id==='@/lib/db/dbk36-production-payments')return payments;if(id==='@/lib/shipping-server')return {getActiveDeliveryZones:async()=>[{id:'within-cbd',label:'Within CBD',fee:100,active:true},{id:'outside-cbd-matatu',label:'Outside CBD via Matatu',fee:150,active:true},{id:'long-distance-matatu',label:'Long Distance Matatu',fee:350,active:true}]};if(id==='./dbk156-shopping-ai')return {planShopping:async(text)=>{modelCalls++;return {intent:'search',query:text,option:0,message:''};},suggestDeliveryCounty:async()=>{modelCalls++;return 'Tharaka Nithi';}};if(id.startsWith('.'))return load(path.resolve(path.dirname(file),id+'.ts'));return require(id);};new Function('require','module','exports',out.outputText)(req,m,m.exports);return m.exports;}
+  const payments={reviewCustomerPayment:async()=>{reviewCalls++;if(config.declined){order.status='failed';return {state:'PROVIDER_DECLINED'};}return {state:config.unidentified?'REVIEW_REQUIRED':'CALLBACK_PENDING'};},abandonUnidentifiedCheckout:async(w,ref)=>{assert.equal(w,wa);assert.equal(ref,order.reference);if(!config.unidentified)return false;abandoned=order;order=null;return true;},abandonedCustomerPayment:async()=>abandoned,productionCustomerOrder:async()=>order,cancelProductionQuote:async()=>{if(order?.status==='quoted'){order.status='cancelled';return true;}return false;},createProductionCheckout:async input=>{if(order&&['starting','prompt_sent','review_required'].includes(order.status))return {reference:order.reference,status:order.status,amountKes:order.amount_kes};if(order?.status==='quoted'&&Date.parse(order.expires_at)>Date.now()){if(order.amount_kes!==input.amountKes||JSON.stringify(order.cart_snapshot)!==JSON.stringify(input.cart))throw Error('ACTIVE_QUOTE_MISMATCH');return {reference:order.reference,status:'quoted',amountKes:order.amount_kes};}quotes++;order={reference:input.reference,amount_kes:input.amountKes,status:'quoted',expires_at:new Date(Date.now()+600000).toISOString(),pickup_confirmed_at:null,cart_snapshot:input.cart,fulfillment_mode:input.fulfillment||'pickup',...(input.delivery?{delivery_fee_kes:input.delivery.feeKes,delivery_location:input.delivery.location,delivery_county:input.delivery.county,delivery_confirmed_at:new Date().toISOString()}: {})};return {reference:order.reference,status:'quoted',amountKes:order.amount_kes};},selectProductionPayer:async(w,ref,payer)=>{assert.equal(w,wa);assert.equal(ref,order.reference);assert.equal(order.status,'quoted');order.payer_phone=payer;return order;},suspendProductionPickup:async(w,ref)=>{assert.equal(ref,order.reference);if(order.status!=='quoted')return false;order.pickup_confirmed_at=null;order.delivery_confirmed_at=null;order.payer_phone=null;return true;},confirmProductionPickup:async()=>{if(order?.status!=='quoted')return null;order.pickup_confirmed_at=new Date().toISOString();order.payer_phone=null;return order;},payProductionCheckout:async(w,expected)=>{assert.equal(w,wa);assert.equal(expected.reference,order.reference);assert.equal(expected.payer,order.payer_phone||wa);assert.equal(order.status,'quoted');assert.ok(order.pickup_confirmed_at||order.delivery_confirmed_at);calls++;order.status='prompt_sent';return {amountKes:order.amount_kes};}};
+  function load(file){if(cache.has(file))return cache.get(file);const m={exports:{}};cache.set(file,m.exports);const out=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);const req=id=>{if(id==='server-only')return {};if(id==='@neondatabase/serverless')return {neon:()=>db};if(id==='@/sanity/lib/catalog')return {getStoreProducts:async()=>config.live||products};if(id==='@/lib/db/dbk36-production-payments')return payments;if(id==='@/lib/shipping-server')return {getActiveDeliveryZones:async()=>[{id:'within-cbd',label:'Within CBD',fee:100,active:true},{id:'outside-cbd-matatu',label:'Outside CBD via Matatu',fee:150,active:true},{id:'long-distance-matatu',label:'Long Distance Matatu',fee:350,active:true}]};if(id==='./dbk156-shopping-ai')return {planShopping:async(text)=>{modelCalls++;return {intent:'search',query:text,option:0,message:''};},suggestDeliveryCounty:async()=>{modelCalls++;return config.suggestedCounty||'Tharaka Nithi';}};if(id.startsWith('.'))return load(path.resolve(path.dirname(file),id+'.ts'));return require(id);};new Function('require','module','exports',out.outputText)(req,m,m.exports);return m.exports;}
   const {handleProductionChat}=load(path.join(root,'lib/whatsapp/dbk36-production-chat.ts'));return {answer:async(text,visual)=>{const a=await handleProductionChat(wa,text,visual);last=a.reply;return a;},say:async (text,visual)=>{const a=await handleProductionChat(wa,text,visual);last=a.reply;return a.reply;},setCart:(rows)=>{cartRows=rows||[{product_id:'glue',quantity:1,variant_id:''}];},stats:()=>({calls,quotes,modelCalls,mode}),review:()=>review,reviewCalls:()=>reviewCalls,setReview:v=>{review=v;},context:()=>deliveryContext,cart:()=>cartRows,setLast:v=>{last=v;},setOrder:v=>{order=v;},order:()=>order};
 }
 process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED='YES';process.env.DBK100_WA_AI_ENABLED='YES';process.env.DBK164_PROMOTION_ENABLED='NO';
@@ -44,14 +45,14 @@ process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED='YES';process.env.DBK100_WA_AI_ENAB
 test('mixed language misspelling resolves named vase and actual price without model',async()=>{const h=harness();const r=await h.say('Donate vace ni how much');assert.match(r,/Donut Vase.*KES 700/);assert.equal(h.stats().modelCalls,0);assert.equal(h.stats().calls,0);});
 test('multi-product request shows independent matches and excludes unrelated natural grass',async()=>{const h=harness();const r=await h.say('Need artificial pampas grass and the donuts vace');assert.match(r,/55 Cm Artificial Pampas Grass.*KES 50/);assert.match(r,/Donut Vase.*KES 700/);assert.doesNotMatch(r,/Natural Pampas/);assert.equal(h.stats().calls,0);});
 test('partial results name the missing product instead of pretending both are found',async()=>{const h=harness();const r=await h.say('Artificial pampas grass and shell pillows');assert.match(r,/55 Cm Artificial Pampas Grass/);assert.match(r,/haven’t confirmed a match for: shell pillows/);assert.equal(h.stats().calls,0);});
-test('wholesale review is flagged without an invented wholesale rate or payment',async()=>{const h=harness();await h.say('Donate vace ni how much');assert.match(await h.say('At wholesale because I want to resale'),/flagged this chat/);assert.equal(h.stats().mode,'bot');assert.equal(h.review(),'Wholesale enquiry');assert.equal(h.stats().calls,0);});
+test('wholesale review is flagged without an invented wholesale rate or payment',async()=>{const h=harness();await h.say('Donate vace ni how much');assert.match(await h.say('At wholesale because I want to resale'),/How many pieces/);assert.equal(h.stats().mode,'bot');assert.equal(h.review(),'Wholesale enquiry');assert.equal(h.stats().calls,0);});
 test('future tense and Kiswahili human requests are real takeovers',async()=>{for(const phrase of ['Tomorrow will talk to a human being','Naomba kuongea na mtu']){const h=harness();assert.match(await h.say(phrase),/handed this chat/);assert.equal(h.stats().mode,'human');assert.equal(h.stats().modelCalls,0);}});
-test('no exact match offers clearly labelled alternatives and website before staff',async()=>{const h=harness();assert.match(await h.say('Shell pillows'),/alternatives, not confirmed exact matches/);assert.match(await h.say('Other pillows'),/www.decorbykasiwa.co.ke\/shop/);assert.equal(h.review(),null);assert.equal(h.stats().calls,0);});
+test('no exact match offers clearly labelled alternatives and website before staff',async()=>{const h=harness();assert.match(await h.say('Shell pillows'),/alternatives.*not confirmed exact matches/);assert.match(await h.say('Other pillows'),/www.decorbykasiwa.co.ke\/shop/);assert.equal(h.review(),null);assert.equal(h.stats().calls,0);});
 test('deictic message alone uses known shortlist without silently adding a product',async()=>{const h=harness();await h.say('SEARCH glue sticks');assert.match(await h.say('This'),/Do you mean Big Hot Melt/);assert.equal(h.stats().calls,0);});
 test('knotted and knot terminology matches actual catalogue',async()=>{const h=harness();assert.match(await h.say('Knotted pillows'),/Knot Pillow/);assert.equal(h.stats().calls,0);});
 test('delivery typo shows delivery options and no invented payment amount',async()=>{const h=harness();assert.match(await h.say('Delivary to Bungoma'),/Delivery options for Bungoma/);assert.equal(h.stats().mode,'bot');assert.equal(h.stats().calls,0);});
 
-test('frustration about automation acknowledges it truthfully and flags review',async()=>{const h=harness();assert.match(await h.say('It seems am talking to Ai'),/automated shopping assistant.*flagged this chat/);assert.equal(h.stats().mode,'bot');assert.equal(h.review(),'Customer needs assistance');assert.equal(h.stats().calls,0);});
+test('frustration about automation acknowledges it truthfully and keeps helping',async()=>{const h=harness();assert.match(await h.say('It seems am talking to Ai'),/automated shopping assistant.*different approach/);assert.equal(h.stats().mode,'bot');assert.equal(h.review(),null);assert.equal(h.stats().calls,0);});
 
 test('image-derived query is read-only even when caption is an explicit payment command',async()=>{const h=harness();h.setCart();await h.say('Place order');await h.say('I will collect');const r=await h.say('Send the M-PESA prompt now',{query:'cream ceramic donut vase'});assert.match(r,/may match the photo/);assert.match(r,/Donut Vase.*KES 700/);assert.equal(h.stats().calls,0);});
 test('unmatched image asks one description before website and explicit human takeover',async()=>{const h=harness();const r=await h.say('Nataka hizi',{query:'unicorn statue'});assert.match(r,/describe its colour/);assert.equal(h.review(),null);assert.match(await h.say('white ceramic'),/www.decorbykasiwa.co.ke\/shop/);assert.equal(h.review(),null);assert.match(await h.say('Waulize wenye duka basi'),/handed this chat/);assert.equal(h.stats().mode,'human');assert.equal(h.stats().calls,0);});
@@ -139,7 +140,7 @@ test('DBK177 complete customer glue search phrases enumerate both matches',async
  assert.equal(h.stats().modelCalls,0);
 });
 test('DBK177 customer delivery area and county retained, mismatched county not quoted, no STK',async()=>{
- const h=harness();h.setCart();await h.say('Place order');assert.match(await h.say('I want delivery'),/town or area and county/);assert.match(await h.say('Kikuyu, Kiambu'),/Kikuyu \(Kiambu County\)/);assert.deepEqual(h.context(),{location:'Kikuyu',county:'Kiambu'});assert.match(await h.say('I want to pay'),/delivery cost and final total/);assert.equal(h.stats().calls,0);
+ const h=harness();h.setCart();await h.say('Place order');assert.match(await h.say('I want delivery'),/town or area and county/);assert.match(await h.say('Kikuyu, Kiambu'),/Kikuyu \(Kiambu County\)/);assert.deepEqual(h.context(),{location:'Kikuyu',county:'Kiambu'});assert.match(await h.say('I want to pay'),/Estimated total: KES 170/);assert.equal(h.stats().calls,0);
  const other=harness();assert.match(await other.say('Deliver to Kikuyu, Mombasa'),/correct county/);assert.deepEqual(other.context(),{location:'Kikuyu',county:''});assert.equal(other.stats().calls,0);
 });
 test('DBK177 fresh cart after removing batteries and old paid history opens a new quote, not a repeat charge',async()=>{
@@ -236,10 +237,10 @@ test('DBK183G stale cache recovers the current storefront/Sanity catalogue and p
  const old=process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED;process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED='YES';
  try{const h=harness([],{live:[...products,live],stale:true});const r=await h.answer('Caladium plant');assert.match(r.reply,/Caladium Plant.*KES 1,500/);await h.say('1');assert.equal(h.cart()[0].product_id,live.id);assert.equal(h.stats().calls,0);}finally{if(old===undefined)delete process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED;else process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED=old;}
 });
-test('DBK183G website-only matches flag sales review and cannot be selected or charged',async()=>{
+test('DBK183G website-only matches offer self-service links and cannot be selected or charged',async()=>{
  const old=process.env.DBK183G_PUBLIC_SEARCH_ENABLED,original=global.fetch;process.env.DBK183G_PUBLIC_SEARCH_ENABLED='YES';
  const plant={id:'website-plant',name:'Caladium Plant',category:'Artificial plants',slug:'caladium-plant',price:1500,stockQuantity:3,variants:false,imageUrl:'https://cdn.sanity.io/images/project/production/caladium.jpg'};
- try{global.fetch=async(url)=>{assert.equal(url,'https://www.decorbykasiwa.co.ke/api/catalog?channel=ecommerce');return Response.json({products:[plant]});};const h=harness();const r=await h.answer('Caladium plant');assert.match(r.reply,/found these on our website/);assert.match(r.reply,/Caladium Plant/);assert.doesNotMatch(r.reply,/KES 1,500/);assert.equal(r.images.length,1);assert.equal(h.review(),'Stock verification');await h.say('1');assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}finally{global.fetch=original;if(old===undefined)delete process.env.DBK183G_PUBLIC_SEARCH_ENABLED;else process.env.DBK183G_PUBLIC_SEARCH_ENABLED=old;}
+ try{global.fetch=async(url)=>{assert.equal(url,'https://www.decorbykasiwa.co.ke/api/catalog?channel=ecommerce');return Response.json({products:[plant]});};const h=harness();const r=await h.answer('Caladium plant');assert.match(r.reply,/found a few options on our website/);assert.match(r.reply,/Caladium Plant/);assert.doesNotMatch(r.reply,/KES 1,500/);assert.equal(r.images.length,1);assert.equal(h.review(),null);await h.say('1');assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}finally{global.fetch=original;if(old===undefined)delete process.env.DBK183G_PUBLIC_SEARCH_ENABLED;else process.env.DBK183G_PUBLIC_SEARCH_ENABLED=old;}
 });
 
 test('DBK183G visually identified out-of-stock item is reviewed without cart mutation',async()=>{
@@ -295,7 +296,7 @@ test('DBK183I explicit cancellation routes before payment status; old unidentifi
  assert.match(await h.say('checkout'),/KES 700/);assert.equal(h.stats().quotes,1);assert.equal(h.stats().calls,0);
 });
 test('DBK183I identifiable uncertain transaction is not falsely cancelled',async()=>{const h=harness();h.setOrder({reference:'DBKWA1234567',status:'review_required',amount_kes:63});assert.match(await h.say('cancel payment'),/not yet confirmed as cancelled/);assert.equal(h.order().status,'review_required');assert.equal(h.stats().calls,0);});
-test('DBK183I personal photo routes to portrait assistance, not catalogue or payment',async()=>{const h=harness();h.setCart();const a=await h.answer('Send the M-PESA prompt',{query:null,documentType:'personal_photo'});assert.match(a.reply,/portrait made from this image/);assert.equal(a.images,undefined);assert.equal(h.review(),'Portrait enquiry');assert.equal(h.stats().calls,0);assert.equal(h.cart().length,1);});
+test('DBK183I personal photo routes to portrait assistance, not catalogue or payment',async()=>{const h=harness();h.setCart();const a=await h.answer('Send the M-PESA prompt',{query:null,documentType:'personal_photo'});assert.match(a.reply,/portrait made from this image/);assert.equal(a.images,undefined);assert.equal(h.review(),null);assert.equal(h.stats().calls,0);assert.equal(h.cart().length,1);});
 
 test('DBK183I portrait photo followed by a bare paper size searches for portraits rather than unrelated products',async()=>{const h=harness([{id:'a3portrait',name:'A3 Board Portrait',slug:'a3-board-portrait',price:300,stockQuantity:10,variants:false},{id:'a3frame',name:'A3 Picture Frame',slug:'a3-picture-frame',price:400,stockQuantity:10,variants:false}]);await h.say('',{query:null,documentType:'personal_photo'});const r=await h.say('A3');assert.match(r,/A3 Board Portrait/);assert.doesNotMatch(r,/A3 Picture Frame/);assert.equal(h.stats().calls,0);});
 
@@ -320,4 +321,101 @@ test('DBK183I V2 a provider-declined payment clears only payment review and allo
 test('DBK183I V2 cancellation never discards verified payment or unrelated staff support',async()=>{
  const h=harness();h.setCart();h.setOrder({reference:'DBKWA1234567',status:'paid',amount_kes:20});assert.match(await h.say('cancel payment'),/already been verified/);assert.equal(h.reviewCalls(),0);assert.equal(h.order().status,'paid');
  h.setOrder({reference:'DBKWA1234568',status:'failed',amount_kes:20});h.setReview('Wholesale enquiry');assert.match(await h.say('cancel payment'),/unpaid checkout is cancelled/);assert.equal(h.review(),'Wholesale enquiry');assert.equal(h.stats().calls,0);
+});
+
+
+// DBK183K language and self-service: keep the backend in control of every mutation.
+test('DBK183K ordinary portrait conversation never creates a staff task or reuses a stale shortlist',async()=>{
+ const h=harness([{id:'a3portrait',name:'A3 Board Portrait',slug:'a3-board-portrait',price:300,stockQuantity:10,variants:false}]);
+ h.setCart();await h.say('donut vase');const photo=await h.say('',{query:null,documentType:'personal_photo'});assert.match(photo,/portrait made from this image/);assert.doesNotMatch(photo,/sales team|staff/);assert.equal(h.review(),null);
+ assert.match(await h.say('ndio'),/What size portrait/);assert.match(await h.say('nataka A3'),/A3 Board Portrait/);assert.equal(h.review(),null);assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);
+});
+test('DBK183K English and Sheng browsing aliases paginate without adding or charging',async()=>{
+ const h=harness(vaseFixtures);const a=await h.answer('Vases');const b=await h.answer('Mna zingine?');assert.equal(pageIds(a).length,5);assert.equal(pageIds(b).length,5);assert.equal(new Set([...pageIds(a),...pageIds(b)]).size,10);assert.match(b.reply,/options that might work|alternatives|options zinazoweza kukufaa|Hizi zinafanana/);assert.equal(h.review(),null);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+});
+test('DBK183K rejecting displayed alternatives tries the next page automatically',async()=>{
+ const h=harness(vaseFixtures);const a=await h.answer('Vases');const b=await h.answer('None of them');assert.equal(pageIds(b).length,5);assert.equal(new Set([...pageIds(a),...pageIds(b)]).size,10);assert.equal(h.review(),null);assert.equal(h.cart().length,0);
+});
+test('DBK183K Kiswahili product nouns and read-only queries work without a model',async()=>{
+ const h=harness([{id:'mirror',name:'Round Mirror',slug:'round-mirror',price:500,stockQuantity:5,variants:false}]);assert.match(await h.say('Mna vioo?'),/Round Mirror/);assert.match(await h.say('Hii ni ngapi?'),/KES 500/);h.setCart();assert.match(await h.say('Niko na nini kwa cart?'),/Current cart/);assert.equal(h.stats().modelCalls,0);assert.equal(h.stats().calls,0);
+});
+test('DBK183K new checkout phrases open a quote but never authorize a charge',async()=>{
+ for(const phrase of ['ready to check out','nataka kumaliza order','weka oda']){const h=harness();h.setCart();assert.match(await h.say(phrase),/Your order total/);assert.equal(h.stats().calls,0);}
+ const h=harness();h.setCart();await h.say('Nataka kucheckout?');assert.equal(h.stats().quotes,0);assert.equal(h.stats().calls,0);
+});
+test('DBK183K a verified existing order does not create an unnecessary staff review',async()=>{
+ const a=process.env.DBK64_ONLINE_READS,b=process.env.DBK65_ONLINE_OPERATIONS_READS;process.env.DBK64_ONLINE_READS='YES';process.env.DBK65_ONLINE_OPERATIONS_READS='YES';
+ try{const h=harness([],{onlineOrders:[{owner:wa,order_number:'DBK-COM-9001-2026',amount_minor:10000,payment_status:'PAID',stock_status:'COMMITTED',fulfilment_status:'packed'}]});const r=await h.say('Order status');assert.match(r,/packed/);assert.doesNotMatch(r,/flagged|sales team/);assert.equal(h.review(),null);assert.match(await h.say('Any update?'),/packed/);assert.equal(h.stats().calls,0);}finally{if(a===undefined)delete process.env.DBK64_ONLINE_READS;else process.env.DBK64_ONLINE_READS=a;if(b===undefined)delete process.env.DBK65_ONLINE_OPERATIONS_READS;else process.env.DBK65_ONLINE_OPERATIONS_READS=b;}
+});
+
+
+test('DBK183K V2 portrait purchase keeps quantity, applies wholesale, and routes delivery payment without STK',async()=>{
+ const h=harness([{id:'portrait',name:'A4 personal Portraits',slug:'a4-portraits',price:250,stockQuantity:30,variants:true,variantOptions:[{id:'arts',label:'a4 arts',price:200,stockQuantity:10},{id:'personal',label:'a4 personal',price:250,stockQuantity:20}]},{id:'art',name:'A4 Art Portraits',slug:'a4-art-portraits',price:200,stockQuantity:20,variants:false}],{suggestedCounty:'Kiambu'});
+ h.setCart();
+ await h.say('',{query:null,documentType:'personal_photo'});
+ assert.match(await h.say('A4 portrait'),/A4 personal Portraits/);
+ assert.match(await h.say('Personal portrait'),/A4 personal Portraits/);
+ assert.match(await h.say('Yes\nI want to order it'),/How many/i);
+ assert.match(await h.say('I want 6 of them'),/Which would you like/);
+ const added=await h.say('2');assert.match(added,/added 6 × A4 personal Portraits/);assert.match(added,/wholesale price of KES 200 each/);
+ assert.match(added,/Cart total: KES 1,220/);assert.equal(h.cart().find(r=>r.product_id==='portrait').quantity,6);
+ await h.say('Remove 1');assert.match(await h.say('Place my order'),/KES 1,200/);
+ assert.match(await h.say('Uthiru'),/Is your delivery county Kiambu County/);
+ assert.match(await h.say('Yes'),/Standard delivery — KES 150/);
+ assert.deepEqual(h.context(),{location:'Uthiru',county:'Kiambu'});
+ const delivery=await h.say('I want to pay for delivery and my order');assert.match(delivery,/Estimated total: KES 1,350/);assert.match(delivery,/WhatsApp cart does not transfer automatically/);assert.equal(h.review(),null);assert.equal(h.stats().calls,0);
+ assert.match(await h.say('Nataka kulipia order na delivery'),/KES 1,350/);assert.equal(h.stats().calls,0);
+});
+test('DBK183K V2 confirmed rate can select standard delivery and unknown county requests clarification',async()=>{
+ const h=harness();h.setCart();await h.say('Place my order');await h.say('Deliver to Kikuyu, Kiambu');
+ assert.match(await h.say('Standard delivery'),/Estimated total: KES 170/);assert.equal(h.review(),null);assert.equal(h.stats().calls,0);
+ const another=harness();another.setCart();assert.match(await another.say('I want to pay for delivery and my order'),/town or area and county/);assert.equal(another.stats().calls,0);
+});
+
+
+test('DBK183K V2 verified wholesale tier answers without staff review',async()=>{
+ const h=harness([{id:'portrait',name:'A4 Personal Portraits',slug:'a4-portraits',price:250,stockQuantity:20,variants:false}]);
+ await h.say('A4 personal portraits');
+ assert.match(await h.say('At wholesale because I want to resale'),/KES 200 each for 5 or more pieces/);
+ assert.equal(h.review(),null);assert.equal(h.stats().calls,0);
+});
+
+test('DBK183K stage2 multi-line quantity edits keep selected variants and do not restart catalogue discovery',async()=>{
+ const h=harness();h.setCart([{product_id:'rose35',quantity:1,variant_id:'pink'},{product_id:'vase',quantity:1,variant_id:''}]);
+ const r=await h.say('I want 10 petals and 3 vases');assert.match(r,/Updated your quantities/);assert.match(r,/Rose Petals \(Hot Pink\) × 10/);assert.match(r,/Donut Vase × 3/);assert.equal(h.stats().modelCalls,0);
+ assert.deepEqual(h.cart(),[{product_id:'rose35',quantity:10,variant_id:'pink'},{product_id:'vase',quantity:3,variant_id:''}]);
+ assert.match(await h.say('remove 2 petals'),/Rose Petals \(Hot Pink\) × 8/);
+ assert.match(await h.say('change item 1 to 4'),/Rose Petals \(Hot Pink\) × 4/);
+ assert.match(await h.say('add 2 more petals'),/Rose Petals \(Hot Pink\) × 6/);
+ assert.match(await h.say('I want 10 petals and 4 vases'),/Nothing has changed/);assert.equal(h.cart()[0].quantity,6);assert.equal(h.cart()[1].quantity,3);
+ assert.equal(h.stats().calls,0);
+});
+test('DBK183K stage2 repeated selection does not inflate quantity, wholesale tier changes reprice and quote is replaced',async()=>{
+ const h=harness([{id:'portrait',name:'A4 personal Portraits',slug:'a4-portraits',price:250,stockQuantity:20,variants:false}]);
+ h.setCart([{product_id:'portrait',quantity:6,variant_id:''}]);
+ assert.match(await h.say('A4 personal portraits'),/5\+ at KES 200/);
+ assert.match(await h.say('1'),/already have 6/);assert.equal(h.cart()[0].quantity,6);
+ assert.match(await h.say('Place my order'),/KES 1,200/);
+ assert.match(await h.say('make it 4'),/Cart total: KES 1,000/);assert.equal(h.order().status,'cancelled');
+ assert.match(await h.say('add 2 more'),/Cart total: KES 1,200/);assert.equal(h.cart()[0].quantity,6);
+ assert.match(await h.say('Place my order'),/KES 1,200/);assert.equal(h.order().cart_snapshot[0].quantity,6);assert.equal(h.stats().calls,0);
+});
+test('DBK183K stage2 rejects edits during unresolved payment and never mutates its snapshot',async()=>{
+ const h=harness();h.setCart();h.setOrder({reference:'DBKWA1234567',status:'prompt_sent',amount_kes:20,cart_snapshot:[{productId:'glue',variantId:'',quantity:1,subtotalMinor:2000}]});
+ assert.match(await h.say('change item 1 to 2'),/awaiting confirmation/);assert.equal(h.cart()[0].quantity,1);assert.equal(h.order().cart_snapshot[0].quantity,1);assert.equal(h.stats().calls,0);
+});
+test('DBK183K stage2 rider is Nairobi-only and repeated delivery destination selects standard delivery',async()=>{
+ const h=harness();h.setCart();await h.say('Place order');const options=await h.say('Deliver to Kikuyu, Kiambu');assert.doesNotMatch(options,/rider/i);
+ assert.match(await h.say('Rider'),/within Nairobi only/);assert.equal(h.review(),null);
+ assert.match(await h.say('I prefer delivery to Kikuyu'),/Estimated total: KES 170/);assert.equal(h.stats().calls,0);
+});
+test('DBK183K stage2 shows verified wholesale offer on variant options and optional in-stock pairing',async()=>{
+ const h=harness([{id:'portrait',name:'A4 personal Portraits',slug:'a4-portraits',price:250,stockQuantity:20,variants:true,variantOptions:[{id:'personal',label:'a4 personal',price:250,stockQuantity:20}]}]);
+ await h.say('A4 personal portraits');assert.match(await h.say('1'),/Buy 5\+ at KES 200 each/);
+ const pair=harness();await pair.say('SEARCH donut vase');const r=await pair.say('1');assert.match(r,/Artificial Pampas Grass.*could pair nicely/);assert.equal(pair.cart().length,1);assert.equal(pair.stats().calls,0);
+});
+
+test('DBK183K stage2 enabled delivery confirms six portraits plus fee before exactly one mocked payment request',async()=>{
+ const flags={DBK183K_STANDARD_DELIVERY_PAYMENTS:'YES',DBK_INVENTORY_BACKEND:'neon',DBK62_POS_BACKEND:'neon',DBK103_WA_NEON_STOCK_ENABLED:'YES',DBK36_WA_AUTO_STOCK_ENABLED:'YES',DBK136_WA_UNIFIED_WORKFLOW:'YES'};const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{const h=harness([{id:'portrait',name:'A4 personal Portraits',slug:'a4-portraits',price:250,stockQuantity:20,variants:false}]);h.setCart([{product_id:'portrait',quantity:6,variant_id:''}]);await h.say('Place order');await h.say('Deliver to Kikuyu, Kiambu');const r=await h.say('Standard delivery');assert.match(r,/Products: KES 1,200. Delivery: KES 150. Total: KES 1,350/);assert.equal(h.order().cart_snapshot[0].quantity,6);assert.equal(h.stats().calls,0);assert.match(await h.say('send M-PESA prompt'),/KES 1,350/);assert.equal(h.stats().calls,1);await h.say('send M-PESA prompt');assert.equal(h.stats().calls,1);assert.equal(h.cart()[0].quantity,6);}finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });

@@ -7,14 +7,14 @@ const db=()=>neon(process.env.DATABASE_URL!);
 export async function notifyVerifiedPayment(reference:string){
   if(!/^DBKWA[A-Z0-9]{7}$/.test(reference))return;
   const sql=db(),key='payment:'+reference;
-  const orders=await sql`SELECT o.wa_id,o.amount_kes FROM public.dbk36_wa_prod_payment_orders o
+  const orders=await sql`SELECT o.wa_id,o.amount_kes,o.fulfillment_mode,o.delivery_location,o.delivery_county FROM public.dbk36_wa_prod_payment_orders o
     WHERE o.reference=${reference} AND o.payment_notice_required AND o.status='paid' AND o.receipt IS NOT NULL AND o.paid_at IS NOT NULL
     AND EXISTS(SELECT 1 FROM public.dbk36_wa_paid_intake i WHERE i.reference=o.reference AND i.checkout_id=o.checkout_id AND i.provider_receipt=o.receipt AND i.verification_mode='daraja_api_verified' AND i.amount_minor=o.amount_kes::bigint*100)
     AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE request_id=${key})`;
   if(orders.length!==1)return;
   const wa=String(orders[0].wa_id),amount=Number(orders[0].amount_kes);
   if(!/^254(?:7|1)\d{8}$/.test(wa)||!Number.isSafeInteger(amount)||amount<1)return;
-  const message=`Thank you! We've received and verified your M-PESA payment of KES ${amount.toLocaleString('en-KE')} for order ${reference}. Our team will confirm when your order is ready for collection. Please don't pay again.`;
+  const message=`Thank you! We've received and verified your M-PESA payment of KES ${amount.toLocaleString('en-KE')} for order ${reference}. ${orders[0].fulfillment_mode==='delivery'?'We’ll prepare your order for delivery to '+String(orders[0].delivery_location)+', '+String(orders[0].delivery_county)+' County.':'Our team will confirm when your order is ready for collection.'} Please don't pay again.`;
   const claimed=await sql`WITH locked AS (
     UPDATE public.dbk36_wa_conversations c SET reply_lock=${key},reply_locked_at=now()
     WHERE c.wa_id=${wa} AND c.reply_lock IS NULL

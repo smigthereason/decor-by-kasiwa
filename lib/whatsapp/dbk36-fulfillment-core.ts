@@ -3,7 +3,7 @@
  */
 export type PaidIntake = {
   reference:string; provider_receipt:string; wa_id:string; checkout_id:string;
-  amount_minor:number|string; cart_snapshot:unknown; verification_mode:string;
+  amount_minor:number|string; delivery_fee_kes?:number|string; cart_snapshot:unknown; verification_mode:string;
   intake_status:string; attested_by:string;
 };
 export type PaidCartLine={productId:string;variantId:string;quantity:number;subtotalMinor:number};
@@ -62,7 +62,8 @@ export function validatePaidIntake(source:PaidIntake):{amountMinor:number;lines:
     lines.push({productId:id,variantId:variant,quantity:Number(quantity),subtotalMinor:Number(subtotal)});
     sum+=Number(subtotal);
   }
-  requireTrue(Number.isSafeInteger(sum)&&sum===amount,'PAID_TOTAL_MISMATCH');
+  const fee=Number(source.delivery_fee_kes??0);
+  requireTrue(Number.isSafeInteger(fee)&&fee>=0&&fee<=100000&&(fee===0||source.verification_mode==='daraja_api_verified')&&Number.isSafeInteger(sum)&&sum+fee*100===amount,'PAID_TOTAL_MISMATCH');
   return {amountMinor:amount,lines};
 }
 function storeBalance(doc:InventoryDocument,storeId:string):{row:LocationBalance;index:number}{
@@ -76,6 +77,7 @@ function storeBalance(doc:InventoryDocument,storeId:string):{row:LocationBalance
 export function planStockDeduction(source:PaidIntake,catalogue:CatalogueProduct[],stock:ProductSnapshot[],storeId:string):StockPlan{
   requireTrue(/^storeLocation\.[A-Za-z0-9]{20,100}$/.test(storeId),'STORE_PIN_INVALID');
   const {amountMinor,lines}=validatePaidIntake(source);
+  requireTrue(Number(source.delivery_fee_kes??0)===0,'DELIVERY_NEON_STOCK_REQUIRED');
   requireTrue(Array.isArray(catalogue)&&Array.isArray(stock),'AUTHORITATIVE_STOCK_UNAVAILABLE');
   const c=new Map(catalogue.map(x=>[x.id,x]));const s=new Map(stock.map(x=>[x._id,x]));
   const perProduct=new Map<string,PaidCartLine[]>();

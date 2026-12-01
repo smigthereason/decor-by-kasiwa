@@ -14,8 +14,9 @@ export const previousMiss=(t:string)=>t.startsWith(NO_MATCH)||t.startsWith('I co
 export function cleanProductQuery(query:string){
   return query.toLowerCase().replace(/\b(?:donate|donut|donuts|doughnut|doughnuts)\s+(?:vace|vaces|vase|vases)\b/g,'donut vase')
     .replace(/\b(?:trow|thow)\b/g,'throw').replace(/\bseramic\b/g,'ceramic').replace(/\bwooven\b/g,'woven').replace(/\bpampers\s+grass\b/g,'pampas grass').replace(/\blong cone vase\b/g,'long corn vase').replace(/\bvaces?\b/g,'vase').replace(/\bknotted\b/g,'knot')
+    .replace(/\b(?:vioo|kioo)\b/g,'mirror').replace(/\b(?:mito|mto)\b/g,'pillow').replace(/\b(?:mapazia|pazia)\b/g,'curtains').replace(/\b(?:zulia|mazulia)\b/g,'rug').replace(/\b(?:vikapu|kikapu)\b/g,'basket').replace(/\b(?:mishumaa|mshumaa)\b/g,'candles').replace(/\b(?:maua ya bandia|maua bandia)\b/g,'artificial flowers').replace(/\b(?:mimea ya bandia|mimea bandia)\b/g,'artificial plants').replace(/\b(?:picha za ukutani|picha ya ukutani)\b/g,'wall art')
     .replace(/\b(?:ni how much|how much(?: is| are)?|bei (?:yake|gani|ngapi)|ni bei gani|price of)\b/g,' ')
-    .replace(/^(?:need|nataka|naomba|nitumie|nitumieni|tuma|nionyeshe|mnazo|mna|show me|send me|looking for|i need|i want|i would like)\s+/,'')
+    .replace(/^(?:need|nataka|naomba|nitumie|nitumieni|tuma|nionyeshe|onyesha|mnazo|mko na|mna|mnapata|show me|send me|looking for|i need|i want|i would like)\s+/,'')
     .replace(/\b(?:will do|would do|works?) as (?:an? |the )?alternative\b/g,' ').replace(/\b(?:hizo|hizi|hiyo|hii|hio)\b/g,' ').replace(/[?!.]+$/,'').replace(/\s+/g,' ').trim();
 }
 // Multi-product searches are read-only and bounded, never used to choose a cart item.
@@ -180,4 +181,4 @@ export function browseSearchText(t:string,products:SalesProduct[]=[]):string|nul
   if(/\b(?:return|exchange|broken|damaged|where|when|why|complaint|refund|warranty|how to|care for|cleaning)\b/i.test(t))return null;
   return cleanProductQuery(t.replace(/^(?:i am (?:inquiring|enquiring|inguireing) about|i(?:'m| am) looking for|do you have|can i see|the)\s+/i,'').replace(/,?\s*(?:to order|share the colours you have i order)\b/gi,' ').replace(/\b(?:available|availability|are they|are available|please|share the colours you have|i order)\b/gi,' ').replace(/\s+/g,' ').trim()).slice(0,150);
 }
-export const browseWebsite='If you still can’t find it, visit https://www.decorbykasiwa.co.ke/shop and send me the product name or screenshot. I can also connect you to our sales team.';
+export const browseWebsite='You can also browse https://www.decorbykasiwa.co.ke/shop. Send me the product name or a screenshot if you spot what you like.';

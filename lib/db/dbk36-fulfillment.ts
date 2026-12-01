@@ -38,9 +38,9 @@ function commitEnabled(){
 async function paidRecord(reference:string){
   if(!REF.test(reference))throw new Error('REFERENCE_INVALID');
   const sql=sqlClient();
-  const rows=await sql`SELECT reference,provider_receipt,wa_id,checkout_id,amount_minor,
-    cart_snapshot,verification_mode,intake_status,attested_by
-    FROM public.dbk36_wa_paid_intake WHERE reference=${reference} LIMIT 1`;
+  const rows=await sql`SELECT p.reference,p.provider_receipt,p.wa_id,p.checkout_id,p.amount_minor,
+    p.cart_snapshot,p.verification_mode,p.intake_status,p.attested_by,coalesce(o.delivery_fee_kes,0) AS delivery_fee_kes
+    FROM public.dbk36_wa_paid_intake p LEFT JOIN public.dbk36_wa_prod_payment_orders o ON o.reference=p.reference WHERE p.reference=${reference} LIMIT 1`;
   if(!rows.length)throw new Error('TILL_ATTESTED_PAYMENT_NOT_FOUND');
   return rows[0] as unknown as PaidIntake;
 }

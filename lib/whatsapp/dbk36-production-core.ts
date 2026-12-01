@@ -6,14 +6,20 @@ export function maxProductionStkKes():number{
   return Math.floor(Number.MAX_SAFE_INTEGER/100);
 }
 export type CanonicalLine={productId:string;variantId:string;quantity:number;subtotalMinor:number};
-export function parseCheckout(input:unknown):{
-  reference:string;waId:string;amountKes:number;cart:CanonicalLine[];fulfillment:'pickup'
-}|null{
+export type DeliveryQuote={feeKes:number;location:string;county:string};
+export type ProductionQuote={reference:string;waId:string;amountKes:number;cart:CanonicalLine[];fulfillment:'pickup'|'delivery';delivery?:DeliveryQuote};
+export function parseCheckout(input:unknown):ProductionQuote|null{
   if(!input||typeof input!=='object'||Array.isArray(input))return null;
   const x=input as Record<string,unknown>;
   if(!PROD_REF.test(String(x.reference||''))||!PROD_PHONE.test(String(x.waId||''))||
     !Number.isSafeInteger(x.amountKes)||(x.amountKes as number)<1||!Number.isSafeInteger((x.amountKes as number)*100)||
-    x.fulfillment!=='pickup'||!Array.isArray(x.cart)||!x.cart.length||x.cart.length>12)return null;
+    !['pickup','delivery'].includes(String(x.fulfillment))||!Array.isArray(x.cart)||!x.cart.length||x.cart.length>12)return null;
+  let delivery:DeliveryQuote|undefined;
+  if(x.fulfillment==='delivery'){
+    const d=x.delivery as Record<string,unknown>|undefined;
+    if(!d||typeof d!=='object'||Array.isArray(d)||!Number.isSafeInteger(d.feeKes)||Number(d.feeKes)<1||Number(d.feeKes)>100000||typeof d.location!=='string'||typeof d.county!=='string'||!d.location.trim()||d.location.length>70||!d.county.trim()||d.county.length>40||/[\r\n]/.test(d.location+d.county))return null;
+    delivery={feeKes:Number(d.feeKes),location:d.location.trim(),county:d.county.trim()};
+  }else if(x.delivery!=null)return null;
   const lines:CanonicalLine[]=[];const unique=new Set<string>();let sum=0;
   for(const item of x.cart){
     if(!item||typeof item!=='object'||Array.isArray(item))return null;
@@ -23,15 +29,15 @@ export function parseCheckout(input:unknown):{
       !Number.isSafeInteger(r.quantity)||(r.quantity as number)<1||(r.quantity as number)>20||
       !Number.isSafeInteger(r.subtotalMinor)||(r.subtotalMinor as number)<100||
       (r.subtotalMinor as number)%(r.quantity as number)!==0)return null;
-    const key=`${r.productId}|${r.variantId}`;
+    const key=r.productId;
     if(unique.has(key))return null;
     unique.add(key);sum+=r.subtotalMinor as number;
     lines.push({productId:r.productId,variantId:r.variantId,quantity:r.quantity as number,
       subtotalMinor:r.subtotalMinor as number});
   }
-  if(!Number.isSafeInteger(sum)||sum!==(x.amountKes as number)*100)return null;
+  if(!Number.isSafeInteger(sum)||sum+(delivery?.feeKes??0)*100!==(x.amountKes as number)*100)return null;
   return {reference:x.reference as string,waId:x.waId as string,
-    amountKes:x.amountKes as number,cart:lines,fulfillment:'pickup'};
+    amountKes:x.amountKes as number,cart:lines,fulfillment:x.fulfillment as 'pickup'|'delivery',...(delivery?{delivery}:{})};
 }
 export function matchedProviderProof(order:{wa_id:string;payer_phone?:string|null;checkout_id:string|null;
   merchant_id:string|null;amount_kes:number},cb:{checkoutRequestId:string;
