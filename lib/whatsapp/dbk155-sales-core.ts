@@ -1,10 +1,11 @@
 export type SalesVariant={id:string;label:string;price:number;stockQuantity:number|null;imageUrl?:string};
-export type SalesProduct={id:string;name:string;slug:string;sku?:string;price:number;stockQuantity:number|null;variants:boolean;variantOptions?:SalesVariant[];imageUrl?:string};
-const stop=new Set('hi hello hey kasiwa do you have any is are there some available please could would can i me my want need looking for to buy purchase get show find see photos photo pictures picture images image of the a an in on with what your sell stock bei gani mna mnazo nataka tafuta na ya za bedroom living room bathroom house home decorative decor beautiful nice modern like'.split(' '));
+export type SalesProduct={id:string;name:string;slug:string;sku?:string;price:number;stockQuantity:number|null;variants:boolean;variantOptions?:SalesVariant[];imageUrl?:string;description?:string;category?:string;searchTags?:string[]};
+const stop=new Set('hi hello hey kasiwa do you have any is are there some available please could would can i me my want need looking for to buy purchase get show find see photos photo pictures picture images image of the a an in on with what your sell stock bei gani mna mnazo nataka tafuta na ya za bedroom living room bathroom house home decorative decor beautiful nice modern like nitumie nitumieni tumia tuma nionyeshe hizo hizi hiyo hii hio naomba niko nazo ziko'.split(' '));
 const normalize=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,' ').trim();
 const stem=(s:string)=>['donuts','doughnut','doughnuts'].includes(s)?'donut':s==='vace'||s==='vaces'?'vase':s==='knotted'?'knot':s.length>4&&s.endsWith('ies')?s.slice(0,-3)+'y':s.length>4&&s.endsWith('s')&&!s.endsWith('ss')?s.slice(0,-1):s;
 // Join dimensions before tokenization so 7mm and 7 mm match, but 7mm and 11mm do not.
-const searchText=(s:string)=>normalize(s.replace(/\b(?:[AaBb][0-9]|[AB]\s+[- ]?[0-9]|[AaBb]-[0-9])\b(?![.\d])/g,m=>m.replace(/[^a-z0-9]/gi,'')).toLowerCase().replace(/\bgluesticks?\b/g,m=>m.endsWith('s')?'glue sticks':'glue stick').replace(/\b(\d+(?:\.\d+)?)\s*(mm|cm)\b/g,(_,n,u)=>` ${n.replace('.','point')}${u} `));
+const productAliases=(s:string)=>s.replace(/\bcushions?\b/gi,'pillow').replace(/\b(?:dummy|faux|fake|display|decorative|decor)\s+books?\b/gi,'decorbook').replace(/\bbooks?\s+(?:for display|for decor|for decoration)\b/gi,'decorbook').replace(/\b(?:wall watch(?:es)?|wall clocks?)\b/gi,'wall clock').replace(/\b(?:flower pots?|plant pots?|planters?)\b/gi,'planter');
+const searchText=(s:string)=>normalize(productAliases(s).replace(/\b(?:[AaBb][0-9]|[AB]\s+[- ]?[0-9]|[AaBb]-[0-9])\b(?![.\d])/g,m=>m.replace(/[^a-z0-9]/gi,'')).toLowerCase().replace(/\bgluesticks?\b/g,m=>m.endsWith('s')?'glue sticks':'glue stick').replace(/\b(\d+(?:\.\d+)?)\s*(mm|cm)\b/g,(_,n,u)=>` ${n.replace('.','point')}${u} `));
 const words=(s:string)=>searchText(s).split(' ').filter(Boolean).map(stem);
 export function catalogueSku(query:string):string|undefined{
   const match=query.match(/\bDBK-[A-Z0-9]+(?:-[A-Z0-9]+)+\b/i);
@@ -58,7 +59,7 @@ export function productImage(raw:Record<string,unknown>,project='',dataset=''):s
 export type ShoppingIntent='search'|'photo'|'price'|'details'|'clarify'|'information';
 export type ShoppingPlan={intent:ShoppingIntent;query:string;option:number;message:string};
 export function parseShoppingPlan(raw:string):ShoppingPlan|null{
-  try{const x=JSON.parse(raw);if(!x||!['search','photo','price','details','clarify','information'].includes(x.intent)||typeof x.query!=='string'||x.query.length>120||!Number.isInteger(x.option)||x.option<0||x.option>3||typeof x.message!=='string'||x.message.length>400)return null;
+  try{const x=JSON.parse(raw);if(!x||!['search','photo','price','details','clarify','information'].includes(x.intent)||typeof x.query!=='string'||x.query.length>120||!Number.isInteger(x.option)||x.option<0||x.option>5||typeof x.message!=='string'||x.message.length>400)return null;
     return {intent:x.intent,query:x.query.trim(),option:x.option,message:x.message.trim()};}catch{return null;}
 }
 export function resolveShoppingProduct(options:SalesProduct[],plan:ShoppingPlan):SalesProduct|undefined{

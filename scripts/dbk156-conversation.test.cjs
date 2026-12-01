@@ -62,7 +62,7 @@ test('actual chat: AI search, photo, price and purchase preserve product context
     assert.match((await say('I will collect')).reply,/Collection confirmed/);
     assert.equal(paymentCalls,0);
     assert.match((await say('send M-PESA prompt')).reply,/requested an M-PESA prompt for KES 4,500/);
-    assert.equal(modelCalls,2);assert.equal(paymentCalls,1);assert.equal(cartWrites,1);
+    assert.equal(modelCalls,0);assert.equal(paymentCalls,1);assert.equal(cartWrites,1);
     // A provider failure must not fall through to random shopping recommendations.
     global.fetch=async()=>({ok:false,status:429});
     assert.doesNotMatch((await say('yes please')).reply,/Cherry pot|Clock|Stickers/);

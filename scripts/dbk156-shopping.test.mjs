@@ -31,7 +31,8 @@ test('AI output cannot invoke any payment or mutation action',()=>{
   const data={intent:'search',query:'big round mirror',option:0,message:''};
   assert.deepEqual(parseShoppingPlan(JSON.stringify(data)),data);
   for(const intent of ['PAY','checkout','add','refund','staff'])assert.equal(parseShoppingPlan(JSON.stringify({...data,intent})),null);
-  assert.equal(parseShoppingPlan(JSON.stringify({...data,option:4})),null);
+  assert.equal(parseShoppingPlan(JSON.stringify({...data,option:5})).option,5);
+  assert.equal(parseShoppingPlan(JSON.stringify({...data,option:6})),null);
   assert.equal(parseShoppingPlan('not json'),null);
 });
 
