@@ -11,11 +11,20 @@ test('DBK183I admin promotion validates an active store and atomically assigns i
  location=true;assert.equal((await route.PATCH(request({role:'STORE_STAFF',assignedStoreId:'store1'}),ctx)).status,200);assert.equal(updates[0].id,'customer');assert.deepEqual(updates[0].set.assignedStore,{_type:'reference',_ref:'store1'});assert.equal(updates[0].set.role,'STORE_STAFF');assert.equal(updates[0].set.email,undefined);assert.equal(updates[0].set.permissions,undefined);
  actor={ok:false,status:403};assert.equal((await route.PATCH(request({role:'ADMIN'}),ctx)).status,403);assert.equal(updates.length,1);
 });
-test('DBK183I sales metrics are scoped to the authenticated seller ID, reject nonstaff, and fail visibly on database errors',async()=>{
- let actor={ok:true,customerId:'seller1'},fail=false,calls=0;
- const route=load('app/api/backoffice/staff/my-sales/route.ts',{...next,'@/lib/auth/api-authorization':{getApiStaff:async()=>actor},'@/lib/db/dbk62-pos-cutover':{dbk62GetProductionSql:()=>async(parts,...v)=>{calls++;assert.deepEqual(v,['seller1','seller1']);const q=parts.join('?');assert.match(q,/o\.seller_id=\?/);assert.match(q,/sellerId' =\?|sellerId'=\?/);assert.match(q,/refund_minor/);assert.match(q,/Africa\/Nairobi/);assert.match(q,/provider_receipt/);if(fail)throw Error('db unavailable');return [{today:'10000',week:'20000',month:'40000',month_sales:4}];}}});
- const res=await route.GET();assert.equal(res.status,200);assert.deepEqual(await res.json(),{today:100,week:200,month:400,monthSales:4});assert.equal(res.headers.get('cache-control'),'private, no-store');
- fail=true;assert.equal((await route.GET()).status,503);actor={ok:false,status:403};assert.equal((await route.GET()).status,403);assert.equal(calls,2);
+test('DBK183I sales metrics are scoped to the authenticated seller ID, reject nonstaff, and fail visibly on database errors',async(t)=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-31T21:00:00Z')}); // January 1 in Nairobi
+ let actor={ok:true,customerId:'seller1'},fail=false,calls=0,expectedMonth='2027-01';
+ const route=load('app/api/backoffice/staff/my-sales/route.ts',{...next,'@/lib/auth/api-authorization':{getApiStaff:async()=>actor},'@/lib/db/dbk62-pos-cutover':{dbk62GetProductionSql:()=>async(parts,...v)=>{calls++;assert.deepEqual(v,[expectedMonth+'-01',expectedMonth+'-01','seller1','seller1']);const q=parts.join('?');assert.match(q,/o\.seller_id=\?/);assert.match(q,/sellerId' =\?|sellerId'=\?/);assert.match(q,/refund_minor/);assert.match(q,/Africa\/Nairobi/);assert.match(q,/provider_receipt/);assert.match(q,/interval '1 month'/);assert.equal((q.match(/sold_at>=month_start AND sold_at<month_end/g)||[]).length,3);assert.match(q,/sold_at<=now\(\)/);assert.match(q,/sold_at>=day_start/);assert.match(q,/sold_at>=week_start/);if(fail)throw Error('db unavailable');return [{today:'10000',week:'20000',month:expectedMonth==='2026-12'?'120000':'40000',month_sales:expectedMonth==='2026-12'?12:4}];}}});
+ const req=(query='')=>new Request('https://example.com/api/backoffice/staff/my-sales'+query);
+ const res=await route.GET(req());assert.equal(res.status,200);assert.deepEqual(await res.json(),{today:100,week:200,month:400,monthSales:4,monthPeriod:'2027-01'});assert.equal(res.headers.get('cache-control'),'private, no-store');
+ expectedMonth='2026-12';const past=await route.GET(req('?month=2026-12&sellerId=other'));assert.equal(past.status,200);assert.deepEqual(await past.json(),{today:100,week:200,month:1200,monthSales:12,monthPeriod:'2026-12'});
+ for(const bad of ['?month=2027-02','?month=2026-13','?month=2026-1','?month=','?month=1999-12','?month=2026-12&month=2027-01','?month=2026-12%27'])assert.equal((await route.GET(req(bad))).status,400);
+ assert.equal(calls,2);fail=true;assert.equal((await route.GET(req('?month=2026-12'))).status,503);actor={ok:false,status:403};assert.equal((await route.GET(req('?month=2026-12'))).status,403);assert.equal(calls,3);
+});
+test('DBK183N historical personal sales month is labelled and stale responses cannot show under another month',()=>{
+ const source=fs.readFileSync(path.join(root,'components/backoffice/MySalesStatistics.tsx'),'utf8');
+ assert.match(source,/type="month"/);assert.match(source,/max=\{current\}/);assert.match(source,/Previous month/);assert.match(source,/Current month/);assert.match(source,/new URLSearchParams\(\{month\}\)/);assert.match(source,/controller\.abort\(\)/);assert.match(source,/sales\.monthPeriod!==month/);assert.match(source,/attributed paid sales in \{monthLabel\}/);assert.match(source,/Today and This week always show current activity/);
+ const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX},reportDiagnostics:true});assert.equal(code.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
 });
 test('DBK183I abandonment is an atomic, scoped audit without altering financial status; only aged identifier-less attempts eligible',async()=>{
  let eligible=true,queries=0;
