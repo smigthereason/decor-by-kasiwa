@@ -1,3 +1,4 @@
+import {learningSignal} from './dbk186-learning.mjs';
 /** DBK-36 dedicated PRODUCTION WhatsApp perimeter. Never connects to staging Neon.
  * All payments/stock are handled by the verified main-Vercel backend.
  * Public WhatsApp and checkout gates are OFF until official number onboarding.
@@ -15,14 +16,14 @@ async function sign(ts,raw,secret){
   const bytes=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(`${ts}.${raw}`));
   return [...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join('');
 }
-async function relay(raw,destination,env,extra={}){
+async function relay(raw,destination,env,extra={},timeout){
   if(!configured(env)||!env.DBK36_WA_PRODUCTION_BRIDGE_SECRET||
     env.DBK36_WA_PRODUCTION_BRIDGE_SECRET.length<32)return error(503);
   const ts=String(Math.floor(Date.now()/1000));
   const signature=await sign(ts,raw,env.DBK36_WA_PRODUCTION_BRIDGE_SECRET);
   const res=await fetch(base+destination,{
     method:'POST',headers:{'Content-Type':'application/json','x-dbk36-timestamp':ts,
-      'x-dbk36-signature':signature,...extra},body:raw,redirect:'manual',
+      'x-dbk36-signature':signature,...extra},body:raw,redirect:'manual',...(timeout?{signal:AbortSignal.timeout(timeout)}:{}),
   });
   if(res.status>=300&&res.status<400)return error(502);
   return new Response(res.body,{status:res.status,headers:cache});
@@ -90,32 +91,50 @@ async function ecSigned(raw,header,secret){
   return crypto.subtle.verify('HMAC',key,Uint8Array.from(m[2].match(/../g).map(x=>parseInt(x,16))),signed);
 }
 async function receiveEc(req,env){
-  if(!ecEnabled(env))return error();
-  if(req.headers.get('content-type')?.split(';')[0]?.trim()!=='application/json')return error(415);
-  const raw=await readEcBody(req);if(!raw)return error(413);
-  if(!await ecSigned(raw,req.headers.get('x-ec-signature'),env.DBK184_EC_FORWARD_SECRET))return error(401);
-  let d;try{d=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{return error(400);}
+  const reject=(status,reason)=>{console.warn('DBK184_EC_REJECT',{status,reason});return error(status);};
+  if(!ecEnabled(env))return reject(404,'feature_gate');
+  if(req.headers.get('content-type')?.split(';')[0]?.trim()!=='application/json')return reject(415,'content_type');
+  const raw=await readEcBody(req);if(!raw)return reject(413,'body_limit_or_empty');
+  if(!await ecSigned(raw,req.headers.get('x-ec-signature'),env.DBK184_EC_FORWARD_SECRET))return reject(401,'signature_or_timestamp');
+  let d;try{d=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{return reject(400,'invalid_json');}
   const waba=String(env.WHATSAPP_WABA_ID||''),phoneId=String(env.WHATSAPP_PHONE_NUMBER_ID||''),connection=String(env.DBK184_EC_CONNECTION_ID||'');
-  if(!/^\d{8,25}$/.test(waba)||!/^\d{8,25}$/.test(phoneId)||!connection)return error(503);
-  if(!d||d.connection?.id!==connection||String(d.connection?.waba_id)!==waba||String(d.connection?.phone_number_id)!==phoneId)return error(403);
-  if(typeof d.id!=='string'||d.id!==req.headers.get('x-ec-delivery')||d.event!==req.headers.get('x-ec-event'))return error(400);
-  const ack=()=>Response.json({received:true,queued:false},{headers:cache});
+  if(!/^\d{8,25}$/.test(waba)||!/^\d{8,25}$/.test(phoneId)||!connection)return reject(503,'connection_config');
+  if(!d||d.connection?.id!==connection)return reject(403,'connection_id');
+  if(String(d.connection?.waba_id)!==waba)return reject(403,'waba_id');
+  if(String(d.connection?.phone_number_id)!==phoneId)return reject(403,'phone_id');
+  if(typeof d.id!=='string'||d.id!==req.headers.get('x-ec-delivery')||d.event!==req.headers.get('x-ec-event'))return reject(400,'event_headers');
+  const event=['messages','smb_message_echoes','history','smb_app_state_sync','account_update'].includes(d.event)?d.event:'other';
+  const ack=(reason,counts={})=>{console.info('DBK184_EC_ACK',{event,reason,...counts});return Response.json({received:true,queued:false},{headers:cache});};
   // Never replay imported history, app-state updates, or delivery receipts as orders.
-  if(!['messages','smb_message_echoes'].includes(d.event))return ack();
+  if(!['messages','smb_message_echoes'].includes(d.event))return ack('non_message_event');
   const v=d.value;
-  if(!v||String(v.metadata?.phone_number_id)!==phoneId)return error(403);
+  if(!v||String(v.metadata?.phone_number_id)!==phoneId)return reject(403,'metadata_phone_id');
   const field=d.event==='messages'?'messages':'message_echoes';
-  const events=v[field]??[];if(!Array.isArray(events))return error(400);
-  if(!events.length)return ack();
+  const events=v[field]??[];if(!Array.isArray(events))return reject(400,'event_array');
+  if(!events.length)return ack(Array.isArray(v.statuses)&&v.statuses.length?'delivery_status_only':'empty_event_array');
   const cutoff=String(env.DBK184_EC_MIN_TIMESTAMP||'');
-  if(!/^\d{10}$/.test(cutoff))return error(503);
+  if(!/^\d{10}$/.test(cutoff))return reject(503,'cutover_config');
   const current=Math.floor(Date.now()/1000);
-  const clean=[];
+  const clean=[], learning=[];
+  const counts={received:events.length,invalidIdentity:0,notAllowed:0,invalidId:0,invalidTimestamp:0,preCutover:0,futureTimestamp:0,tooOld:0,unsupported:0};
   for(const m of events){
     const identity=String(d.event==='messages'?m?.from||'':m?.to||'');
     const timestamp=String(m?.timestamp||'');
-    if(!validPhone(identity)||!allowed(identity,env)||!/^wamid\.[\w:=+/.-]{8,200}$/.test(String(m?.id||''))||
-       !/^\d{10}$/.test(timestamp)||Number(timestamp)<Number(cutoff)||Number(timestamp)>current+300||current-Number(timestamp)>86400)continue;
+    if(!validPhone(identity)){counts.invalidIdentity++;continue;}
+    const replyAllowed=allowed(identity,env);
+    if(!replyAllowed&&env.DBK186_PASSIVE_LEARNING_ENABLED!=='YES'){counts.notAllowed++;continue;}
+    if(!/^wamid\.[\w:=+/.-]{8,200}$/.test(String(m?.id||''))){counts.invalidId++;continue;}
+    if(!/^\d{10}$/.test(timestamp)){counts.invalidTimestamp++;continue;}
+    if(Number(timestamp)<Number(cutoff)){counts.preCutover++;continue;}
+    if(Number(timestamp)>current+300){counts.futureTimestamp++;continue;}
+    if(current-Number(timestamp)>86400){counts.tooOld++;continue;}
+    // Capture independent of the reply allowlist. Only validated, current text events.
+    if(env.DBK186_PASSIVE_LEARNING_ENABLED==='YES'&&m.type==='text'){
+      const signal=learningSignal(m.text?.body,d.event==='messages'?'customer':'staff');
+      if(signal)learning.push({...signal,id:m.id,timestamp:Number(timestamp)});
+    }
+    if(!replyAllowed){counts.notAllowed++;continue;}
+    const before=clean.length;
     if(d.event==='messages'){
       if(m.type==='text'&&typeof m.text?.body==='string'&&m.text.body.trim())clean.push({id:m.id,from:identity,timestamp,type:'text',text:{body:m.text.body.slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
       else if(m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||'')))clean.push({id:m.id,from:identity,timestamp,type:'image',image:{id:String(m.image.id),caption:String(m.image.caption||'').slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
@@ -126,16 +145,34 @@ async function receiveEc(req,env){
         (['image','video','document','audio','sticker','location','contacts','reaction'].includes(type)?`[Phone ${type}]`:'[Phone message]')+(typeof m[type]?.caption==='string'?' '+m[type].caption:'');
       if(label.trim())clean.push({id:m.id,to:identity,timestamp,type:'text',text:{body:label.slice(0,3500)}});
     }
+    if(clean.length===before)counts.unsupported++;
   }
-  if(!clean.length)return ack();
+  const capture=async()=>{
+    if(!learning.length)return;
+    try{
+      for(let i=0;i<learning.length;i+=40){
+        const signals=await Promise.all(learning.slice(i,i+40).map(async ({id,...signal})=>({...signal,key:await sign('dbk186-learning',id,env.DBK36_WA_PRODUCTION_BRIDGE_SECRET)})));
+        const body=JSON.stringify({purpose:'dbk186-learning',phoneId,signals});
+        const result=await relay(body,'/api/whatsapp/production-learning',env,{},3000);
+        if(!result.ok){console.warn('DBK186_CAPTURE_FAILED',{status:result.status});return;}
+      }
+      console.info('DBK186_CAPTURE_ACCEPTED',{count:learning.length});
+    }catch{console.warn('DBK186_CAPTURE_FAILED',{reason:'relay'});}
+  };
+  if(!clean.length){await capture();return ack('filtered',counts);}
+  console.info('DBK184_EC_INGRESS',{event,...counts,forwarded:clean.length});
   // Send bounded, independently idempotent batches. Return failure if any batch was not durable.
   try{
     for(let i=0;i<clean.length;i+=4){
       const body=JSON.stringify({object:'whatsapp_business_account',source:'easycoexistence',entry:[{id:waba,changes:[{field:d.event,value:{metadata:{phone_number_id:phoneId},[field]:clean.slice(i,i+4)}}]}]});
-      const result=await relay(body,'/api/whatsapp/production-webhook',env);if(!result.ok)return result;
+      const result=await relay(body,'/api/whatsapp/production-webhook',env);
+      if(!result.ok){console.warn('DBK184_EC_RELAY',{event,status:result.status});return result;}
+      const response=await result.json().catch(()=>null);
+      console.info('DBK184_EC_RELAY',{event,status:result.status,accepted:typeof response?.accepted==='number'?response.accepted:null});
     }
+    await capture();
     return Response.json({received:true,queued:true},{headers:cache});
-  }catch{return error(503);}
+  }catch{return reject(503,'relay_exception');}
 }
 // Only the production backend can request media. No public media proxy or caller-supplied URL.
 const MEDIA_MAX=4*1024*1024;
