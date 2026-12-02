@@ -71,6 +71,72 @@ async function metaSigned(raw,header,secret){
   const bytes=Uint8Array.from(header.slice(7).match(/../g).map(h=>parseInt(h,16)));
   return crypto.subtle.verify('HMAC',key,bytes,new TextEncoder().encode(raw));
 }
+// DBK184: Managed forwarding uses its own secret, never the old Meta app secret.
+const ecEnabled=env=>onlyMeta(env)&&env.DBK184_EC_ENABLED==='YES';
+async function readEcBody(req){
+  const limit=3*1024*1024;
+  if(Number(req.headers.get('content-length'))>limit||!req.body)return null;
+  const reader=req.body.getReader(),chunks=[];let size=0;
+  while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;
+    if(size>limit){await reader.cancel();return null;}chunks.push(value);}
+  const body=new Uint8Array(size);let offset=0;for(const chunk of chunks){body.set(chunk,offset);offset+=chunk.byteLength;}return body;
+}
+async function ecSigned(raw,header,secret){
+  const m=/^t=(\d{10}),v1=([a-f0-9]{64})$/.exec(header||'');
+  if(!m||typeof secret!=='string'||secret.length<24||Math.abs(Date.now()/1000-Number(m[1]))>300)return false;
+  const prefix=new TextEncoder().encode(m[1]+'.'),signed=new Uint8Array(prefix.length+raw.length);
+  signed.set(prefix);signed.set(raw,prefix.length);
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+  return crypto.subtle.verify('HMAC',key,Uint8Array.from(m[2].match(/../g).map(x=>parseInt(x,16))),signed);
+}
+async function receiveEc(req,env){
+  if(!ecEnabled(env))return error();
+  if(req.headers.get('content-type')?.split(';')[0]?.trim()!=='application/json')return error(415);
+  const raw=await readEcBody(req);if(!raw)return error(413);
+  if(!await ecSigned(raw,req.headers.get('x-ec-signature'),env.DBK184_EC_FORWARD_SECRET))return error(401);
+  let d;try{d=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{return error(400);}
+  const waba=String(env.WHATSAPP_WABA_ID||''),phoneId=String(env.WHATSAPP_PHONE_NUMBER_ID||''),connection=String(env.DBK184_EC_CONNECTION_ID||'');
+  if(!/^\d{8,25}$/.test(waba)||!/^\d{8,25}$/.test(phoneId)||!connection)return error(503);
+  if(!d||d.connection?.id!==connection||String(d.connection?.waba_id)!==waba||String(d.connection?.phone_number_id)!==phoneId)return error(403);
+  if(typeof d.id!=='string'||d.id!==req.headers.get('x-ec-delivery')||d.event!==req.headers.get('x-ec-event'))return error(400);
+  const ack=()=>Response.json({received:true,queued:false},{headers:cache});
+  // Never replay imported history, app-state updates, or delivery receipts as orders.
+  if(!['messages','smb_message_echoes'].includes(d.event))return ack();
+  const v=d.value;
+  if(!v||String(v.metadata?.phone_number_id)!==phoneId)return error(403);
+  const field=d.event==='messages'?'messages':'message_echoes';
+  const events=v[field]??[];if(!Array.isArray(events))return error(400);
+  if(!events.length)return ack();
+  const cutoff=String(env.DBK184_EC_MIN_TIMESTAMP||'');
+  if(!/^\d{10}$/.test(cutoff))return error(503);
+  const current=Math.floor(Date.now()/1000);
+  const clean=[];
+  for(const m of events){
+    const identity=String(d.event==='messages'?m?.from||'':m?.to||'');
+    const timestamp=String(m?.timestamp||'');
+    if(!validPhone(identity)||!allowed(identity,env)||!/^wamid\.[\w:=+/.-]{8,200}$/.test(String(m?.id||''))||
+       !/^\d{10}$/.test(timestamp)||Number(timestamp)<Number(cutoff)||Number(timestamp)>current+300||current-Number(timestamp)>86400)continue;
+    if(d.event==='messages'){
+      if(m.type==='text'&&typeof m.text?.body==='string'&&m.text.body.trim())clean.push({id:m.id,from:identity,timestamp,type:'text',text:{body:m.text.body.slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
+      else if(m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||'')))clean.push({id:m.id,from:identity,timestamp,type:'image',image:{id:String(m.image.id),caption:String(m.image.caption||'').slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
+    }else{
+      // Phone-originated replies are outbound records, never customer commands.
+      const type=String(m.type||'unknown');
+      const label=type==='text'&&typeof m.text?.body==='string'?m.text.body:
+        (['image','video','document','audio','sticker','location','contacts','reaction'].includes(type)?`[Phone ${type}]`:'[Phone message]')+(typeof m[type]?.caption==='string'?' '+m[type].caption:'');
+      if(label.trim())clean.push({id:m.id,to:identity,timestamp,type:'text',text:{body:label.slice(0,3500)}});
+    }
+  }
+  if(!clean.length)return ack();
+  // Send bounded, independently idempotent batches. Return failure if any batch was not durable.
+  try{
+    for(let i=0;i<clean.length;i+=4){
+      const body=JSON.stringify({object:'whatsapp_business_account',source:'easycoexistence',entry:[{id:waba,changes:[{field:d.event,value:{metadata:{phone_number_id:phoneId},[field]:clean.slice(i,i+4)}}]}]});
+      const result=await relay(body,'/api/whatsapp/production-webhook',env);if(!result.ok)return result;
+    }
+    return Response.json({received:true,queued:true},{headers:cache});
+  }catch{return error(503);}
+}
 // Only the production backend can request media. No public media proxy or caller-supplied URL.
 const MEDIA_MAX=4*1024*1024;
 async function downloadMetaImage(req,env){
@@ -117,6 +183,7 @@ export default {
         callbackEnabled:env.DBK36_PRODUCTION_MPESA_CALLBACK_ENABLED==='YES'},
         {headers:cache});
     if(!configured(env))return error();
+    if(req.method==='POST'&&url.pathname==='/api/whatsapp/easycoexistence')return receiveEc(req,env);
     if(req.method==='POST'&&url.pathname==='/__dbk36/media')return downloadMetaImage(req,env);
     // PRIVATE outbound boundary. A verified HMAC from the production backend
     // is required. No public chatbot or YCloud fallback is permitted.
@@ -145,7 +212,7 @@ export default {
         const result=await fetch(`https://graph.facebook.com/${graph}/${phoneId}/messages`,{
           method:'POST',redirect:'manual',
           headers:{'Authorization':`Bearer ${token}`,'Content-Type':'application/json'},
-          body:JSON.stringify({messaging_product:'whatsapp',messaging_account_id:env.WHATSAPP_WABA_ID,recipient_type:'individual',
+          body:JSON.stringify({messaging_product:'whatsapp',...(!ecEnabled(env)?{messaging_account_id:env.WHATSAPP_WABA_ID}:{}),recipient_type:'individual',
             to,/* DBK155_META_IMAGE_PAYLOAD */ ...(() => {
           if (data.imageUrl === undefined) return {type:'text',text:{preview_url:false,body:data.text}};
           if (typeof data.imageUrl !== 'string' || data.imageUrl.length > 1500 || data.text.length > 1024) throw new Error('DBK155_MEDIA_INVALID');
@@ -174,7 +241,7 @@ export default {
       catch{return error(503);}
     }
     if(url.pathname==='/api/whatsapp/webhook'){
-      if(!onlyMeta(env))return error();
+      if(!onlyMeta(env)||ecEnabled(env))return error();
       if(req.method==='GET'){
         const expected=env.WHATSAPP_VERIFY_TOKEN||'';
         const challenge=url.searchParams.get('hub.challenge')||'';

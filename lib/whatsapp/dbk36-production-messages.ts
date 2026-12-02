@@ -8,21 +8,63 @@ const phone=/^254(?:7|1)\d{8}$/;
 const bsuid=/^[A-Z]{2}\.[0-9]{6,32}$/;
 const db=()=>neon(process.env.DATABASE_URL!);
 const worker='https://dbk36-whatsapp-production.victor-dmaina.workers.dev';
+// DBK184 managed mode is explicitly enabled on the backend as well as the Worker.
+function managedQueueSettings(){
+  if(process.env.DBK184_EC_ENABLED!=='YES')return null;
+  const raw=process.env.DBK184_EC_MIN_TIMESTAMP||'',mode=process.env.DBK184_EC_QUEUE_MODE||'';
+  const phones=(process.env.DBK184_EC_TEST_NUMBERS||'').split(',').map(v=>v.trim()).filter(v=>phone.test(v));
+  if(!/^\d{10}$/.test(raw)||!['pilot','public'].includes(mode)||(mode==='pilot'&&!phones.length))throw new Error('DBK184_CONFIG_INVALID');
+  return {cutoff:new Date(Number(raw)*1000).toISOString(),epoch:Number(raw),pilot:mode==='pilot',phones};
+}
+function currentManagedMessage(timestamp:unknown,wa:string,settings:NonNullable<ReturnType<typeof managedQueueSettings>>){
+  const t=String(timestamp||''),now=Math.floor(Date.now()/1000);
+  return /^\d{10}$/.test(t)&&Number(t)>=settings.epoch&&Number(t)<=now+300&&now-Number(t)<=86400&&phone.test(wa)&&(!settings.pilot||settings.phones.includes(wa));
+}
+/** Atomic conversation lock, deduplication, handover and durable outbound record.
+ * The phone has already sent this message. Never send it again or treat it as checkout consent.
+ * No fictitious staff identity or inbound customer activity is created. */
+async function recordPhoneEcho(sql:ReturnType<typeof db>,wa:string,id:string,text:string,timestamp:string){
+  const key='phone:'+id,at=new Date(Number(timestamp)*1000).toISOString();
+  const results=await sql.transaction([
+    sql`INSERT INTO public.dbk36_wa_conversations(wa_id,mode) VALUES(${wa},'human') ON CONFLICT(wa_id) DO NOTHING`,
+    sql`SELECT wa_id FROM public.dbk36_wa_conversations WHERE wa_id=${wa} FOR UPDATE`,
+    sql`UPDATE public.dbk36_wa_conversations SET mode='human',last_outbound_at=GREATEST(last_outbound_at,${at}::timestamptz),updated_at=now() WHERE wa_id=${wa} AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE request_id=${key} OR provider_message_id=${id})`,
+    sql`UPDATE public.dbk36_wa_messages SET status='done',updated_at=now() WHERE wa_id=${wa} AND direction='in' AND status='pending' AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE request_id=${key} OR provider_message_id=${id}) RETURNING id,message_type`,
+    sql`INSERT INTO public.dbk159_wa_outbound(request_id,wa_id,actor_id,actor_name,message_text,status,provider_message_id,created_at)
+      SELECT ${key},${wa},'PHONE_APP','WhatsApp phone',${text},'accepted',${id},${at}::timestamptz
+      WHERE NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE provider_message_id=${id})
+      ON CONFLICT(request_id) DO NOTHING RETURNING request_id`
+  ]);
+  return {inserted:results[4].length,images:results[3].filter((r:Record<string,unknown>)=>r.message_type==='image').map((r:Record<string,unknown>)=>String(r.id))};
+}
 /** Only called by the HMAC-verified Worker after the Worker itself verifies Meta. */
 export async function recordProductionWhatsAppInbound(raw:unknown){
   if(process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED!=='YES')throw new Error('PRODUCTION_CHAT_DISABLED');
   const target=process.env.DBK36_WA_PRODUCTION_PHONE_NUMBER_ID||'';
   if(!/^\d{8,25}$/.test(target))throw new Error('OFFICIAL_PHONE_ID_NOT_REGISTERED');
   if(!raw||typeof raw!=='object')throw new Error('META_BODY_INVALID');
-  const body=raw as {entry?:Array<{changes?:Array<{value?:{
-    metadata?:{phone_number_id?:string};messages?:Array<{id?:string;from?:string;type?:string;
+  const body=raw as {source?:string;entry?:Array<{changes?:Array<{field?:string;value?:{
+    metadata?:{phone_number_id?:string};message_echoes?:Array<{id?:string;to?:string;timestamp?:string;text?:{body?:string}}>;messages?:Array<{id?:string;from?:string;type?:string;timestamp?:string;
       image?:{id?:string;caption?:string};context?:{id?:string};text?:{body?:string};interactive?:{button_reply?:{title?:string};list_reply?:{title?:string}}}>}}>} >};
-  let accepted=0;const humanImages:string[]=[];const sql=db();
+  const settings=managedQueueSettings();
+  if(Boolean(settings)!==(body.source==='easycoexistence'))throw new Error('DBK184_PROVIDER_MISMATCH');
+  let accepted=0,phoneEchoes=0;const humanImages:string[]=[];const sql=db();
   for(const entry of (body.entry||[]).slice(0,4))for(const change of (entry.changes||[]).slice(0,4)){
     const value=change.value;
-    if(!value||value.metadata?.phone_number_id!==target)continue;
+    if(!value||value.metadata?.phone_number_id!==target){if(settings)throw new Error('DBK184_PHONE_ID_MISMATCH');continue;}
+    if(change.field==='smb_message_echoes'){
+      if(!settings)continue;
+      for(const m of (value.message_echoes||[]).slice(0,15)){
+        const wa=String(m.to||''),id=String(m.id||''),text=String(m.text?.body||'').trim().slice(0,3500);
+        if(!currentManagedMessage(m.timestamp,wa,settings)||!/^wamid\.[\w:=+/.-]{8,200}$/.test(id)||!text)continue;
+        const saved=await recordPhoneEcho(sql,wa,id,text,String(m.timestamp));phoneEchoes+=saved.inserted;humanImages.push(...saved.images);
+      }
+      continue;
+    }
+    if(settings&&change.field!=='messages')continue;
     for(const m of (value.messages||[]).slice(0,15)){
       const wa=String(m.from||''),messageId=String(m.id||'');
+      if(settings&&!currentManagedMessage(m.timestamp,wa,settings))continue;
       if(!(phone.test(wa)||bsuid.test(wa))||!/^wamid\.[\w:=+/.-]{8,200}$/.test(messageId))continue;
       const mediaId=m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||''))?String(m.image?.id):null;
       const txt=String(mediaId?m.image?.caption||'':m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||'').trim().slice(0,500);
@@ -43,7 +85,7 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
       if(mediaId&&result[0]?.status==='done')humanImages.push(String(result[0].id));
     }
   }
-  return {accepted,humanImages};
+  return {accepted,humanImages,...(settings?{phoneEchoes}:{})};
 }
 async function sendThroughDedicatedWorker(waId:string,text:string,imageUrl?:string){
   if(process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED!=='YES')throw new Error('CHAT_GATE_OFF');
@@ -84,14 +126,15 @@ export async function deliverRecordedWhatsApp(wa:string,id:string,text:string,im
  * delivery is REVIEW, not automatic replay, to avoid duplicate replies/PAY. */
 export async function processProductionWhatsAppQueue(limit=3){
   if(process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED!=='YES')throw new Error('PRODUCTION_CHAT_DISABLED');
-  const sql=db();const out:{processed:number;review:number}={processed:0,review:0};
+  const sql=db(),settings=managedQueueSettings();const cutoff=settings?.cutoff||null,pilot=settings?.pilot||false,phones=settings?.phones||[];const out:{processed:number;review:number}={processed:0,review:0};
   for(let n=0;n<Math.max(1,Math.min(5,limit));n++){
     // Claim the conversation and its earliest pending message atomically. No staff
     // assignment can slip between claiming the inbound event and the AI send.
     const items=await sql`WITH next AS (
       SELECT m.id,m.wa_id FROM public.dbk36_wa_messages m JOIN public.dbk36_wa_conversations c ON c.wa_id=m.wa_id
       WHERE m.direction='in' AND m.status='pending' AND m.next_attempt_at<=now() AND c.reply_lock IS NULL
-      AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_messages earlier WHERE earlier.wa_id=m.wa_id AND earlier.direction='in' AND earlier.status IN ('pending','processing') AND (earlier.created_at,earlier.id)<(m.created_at,m.id))
+      AND m.created_at>=COALESCE(${cutoff}::timestamptz,'-infinity'::timestamptz) AND (NOT ${pilot}::boolean OR m.wa_id=ANY(string_to_array(${phones.join(',')},',')))
+      AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_messages earlier WHERE earlier.wa_id=m.wa_id AND earlier.direction='in' AND earlier.status IN ('pending','processing') AND earlier.created_at>=COALESCE(${cutoff}::timestamptz,'-infinity'::timestamptz) AND (earlier.created_at,earlier.id)<(m.created_at,m.id))
       ORDER BY m.created_at ASC,m.id ASC FOR UPDATE OF c,m SKIP LOCKED LIMIT 1),
       locked AS (UPDATE public.dbk36_wa_conversations c SET reply_lock='ai:'||next.id::text,reply_locked_at=now()
         FROM next WHERE c.wa_id=next.wa_id AND c.reply_lock IS NULL RETURNING c.wa_id,c.mode,c.reply_lock,next.id)
@@ -102,16 +145,21 @@ export async function processProductionWhatsAppQueue(limit=3){
     const m=items[0];const id=String(m.id),wa=String(m.wa_id),lock=String(m.reply_lock);
     try{
       // A human-owned conversation remains silent until staff explicitly resumes AI.
-      if(m.mode==='bot'){
+      const stillBot=async()=>!settings||(await sql`SELECT wa_id FROM public.dbk36_wa_conversations WHERE wa_id=${wa} AND mode='bot' AND reply_lock=${lock}`).length===1;
+      if(m.mode==='bot'&&await stillBot()){
         const text=String(m.message_text);
         // Never interpret an image caption or vision output as payment consent.
         const image=m.message_type==='image'?await ensureInboundImage(id):null;
         const visual=m.message_type==='image'?{...await analyzeInboundImage(image,text),...(image?{image}:{})}:
           m.context_provider_id&&referenceQuestion(text)?(await referencedVisual(wa,String(m.context_provider_id))||{query:null,visionStatus:'unavailable' as const}):undefined;
-        const answer=await handleProductionChat(wa,text,visual);
-        await sendRecordedWhatsApp(wa,lock+':0','AI','Kasiwa',answer.reply);
-        let index=0;
-        for(const image of (answer.images||[]).slice(0,5))await sendRecordedWhatsApp(wa,lock+':'+(++index),'AI','Kasiwa',image.caption,image.url);
+        if(await stillBot()){
+          const answer=await handleProductionChat(wa,text,visual);
+          if(await stillBot()){
+            await sendRecordedWhatsApp(wa,lock+':0','AI','Kasiwa',answer.reply);
+            let index=0;
+            for(const image of (answer.images||[]).slice(0,5)){if(!await stillBot())break;await sendRecordedWhatsApp(wa,lock+':'+(++index),'AI','Kasiwa',image.caption,image.url);}
+          }
+        }
       }
       await sql`UPDATE public.dbk36_wa_messages SET status='done',updated_at=now() WHERE id=${id}::uuid AND status='processing'`;
       out.processed++;

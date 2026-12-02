@@ -16,9 +16,9 @@ export async function POST(req:Request){
   try{
     const result=await recordProductionWhatsAppInbound(JSON.parse(raw));
     console.info('DBK177_INBOUND_STORED',{accepted:result.accepted});
-    if(result.accepted>0)after(async()=>{
+    if(result.accepted>0||result.humanImages.length>0)after(async()=>{
       // Human-owned chats never enter the bot queue, but their images still need preservation.
-      await Promise.all([processProductionWhatsAppQueue(2),...result.humanImages.map(id=>ensureInboundImage(id))]);
+      await Promise.all([...(result.accepted>0?[processProductionWhatsAppQueue(2)]:[]),...result.humanImages.map(id=>ensureInboundImage(id))]);
     });
     return NextResponse.json({accepted:result.accepted},{headers});
   }catch{console.warn('DBK177_INBOUND_STORE_FAILED');return NextResponse.json({error:'PRODUCTION_MESSAGE_NOT_DURABLE'},{status:503,headers});}
