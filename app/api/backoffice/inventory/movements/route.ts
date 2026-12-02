@@ -16,7 +16,7 @@ import {
 } from "@/lib/inventory/location-stock";
 import { effectiveOnHand, hasVariants, variantLabel, variantStockTotal, type StockVariant } from "@/lib/inventory/stock";
 import { serverClient } from "@/sanity/lib/serverClient";
-import { dbk69ApplyAdminOperation, dbk69InventoryEnabled, dbk69ListMovements, dbk69IsSignedStockReduction, dbk125CorrectMovement, dbk125CorrectionsEnabled } from "@/lib/db/dbk69-inventory-neon";
+import { dbk185ApplyVariantBatch, dbk69ApplyAdminOperation, dbk69InventoryEnabled, dbk69ListMovements, dbk69IsSignedStockReduction, dbk125CorrectMovement, dbk125CorrectionsEnabled } from "@/lib/db/dbk69-inventory-neon";
 import { dbk109LegacyInventoryWriteBlocked } from "@/lib/db/dbk109-cutover-authority";
 import { dbk120InventoryFailure } from "@/lib/db/dbk120-inventory-errors";
 import { dbk83ArchiveReadsEnabled, dbk83ListArchivedMovements, dbk83GetVerifiedRestorableMovement } from "@/lib/db/dbk83-movement-archive";
@@ -195,6 +195,7 @@ export async function POST(request: Request) {
       destinationStoreId?: string;
       note?: string;
       operationId?: string;
+      lines?: unknown;
     };
     const action = body.action;
     const productId = typeof body.productId === "string" ? body.productId.trim() : "";
@@ -204,10 +205,18 @@ export async function POST(request: Request) {
     const destinationStoreId = typeof body.destinationStoreId === "string" ? body.destinationStoreId.trim() : "";
     const note = typeof body.note === "string" ? body.note.trim() : "";
 
+    type BatchLine = {variantId:string;quantity:number;operationId:string};
+    let lines: BatchLine[] | undefined;
+    if (body.lines !== undefined) {
+      if (!dbk69InventoryEnabled()) return NextResponse.json({message:'Multiple variants require the Neon inventory ledger.'},{status:503});
+      if (body.variantId !== undefined || body.quantity !== undefined || body.operationId !== undefined || !Array.isArray(body.lines) || !body.lines.length || body.lines.length>100 || body.lines.some(line=>!line || typeof line.variantId!=='string' || !/^[A-Za-z0-9._-]{1,100}$/.test(line.variantId) || !Number.isSafeInteger(line.quantity) || line.quantity<=0 || line.quantity>1000000000 || typeof line.operationId!=='string' || !/^dbk69-[0-9a-f-]{36}$/i.test(line.operationId))) return NextResponse.json({message:'Enter a valid positive whole-number quantity for each selected variant.'},{status:400});
+      lines=body.lines as BatchLine[];
+      if (new Set(lines.map(l=>l.variantId)).size!==lines.length || new Set(lines.map(l=>l.operationId)).size!==lines.length) return NextResponse.json({message:'Each variant and operation ID must be unique.'},{status:400});
+    }
     if (!productId) return NextResponse.json({ message: "Select a product." }, { status: 400 });
     if (!action || !["PURCHASE", "RECEIVE", "TRANSFER"].includes(action)) return NextResponse.json({ message: "Choose Purchase stock, Receive stock or Transfer stock." }, { status: 400 });
     if (staff.role === "MANAGER" && action === "TRANSFER") return NextResponse.json({ message: "Managers cannot transfer stock between branches." }, { status: 403 });
-    if (!Number.isSafeInteger(quantity) || quantity === 0 || Math.abs(quantity) > 1000000000 || (quantity < 0 && action !== "RECEIVE")) {
+    if (!lines && (!Number.isSafeInteger(quantity) || quantity === 0 || Math.abs(quantity) > 1000000000 || (quantity < 0 && action !== "RECEIVE"))) {
       return NextResponse.json({ message: "Quantity must be a non-zero whole number. Negative quantities are permitted only for Receive Stock." }, { status: 400 });
     }
     if (quantity < 0 && note.length < 5) return NextResponse.json({ message: "Enter a reason for reducing stock (at least 5 characters)." }, { status: 400 });
@@ -244,6 +253,19 @@ export async function POST(request: Request) {
     if (sourceStoreId && sourceStoreId !== UNALLOCATED && !sourceStore) return NextResponse.json({ message: "Source store is not active or does not exist." }, { status: 400 });
 
     const variantProduct = hasVariants(product.variants);
+    if (lines) {
+      if (!variantProduct) return NextResponse.json({message:'Select a product with variants.'},{status:400});
+      const variants=lines.map(line=>product.variants?.find(v=>v._key===line.variantId));
+      if (variants.some(v=>!v || (v as StockVariant & {retired?:boolean}).retired===true)) return NextResponse.json({message:'A selected variant is unavailable or removed from sales. Refresh inventory.'},{status:409});
+      const unitCost=Math.max(0,Number(product.inventory?.unitCost ?? product.procurementCost ?? 0));
+      const results=await dbk185ApplyVariantBatch(lines.map((line,index)=>({
+        operationId:line.operationId,type:action,productId,variantId:line.variantId,quantity:line.quantity,
+        sourceStoreId:action==='TRANSFER'?sourceStoreId:undefined,destinationStoreId,
+        actorId:staff.customerId,actorName:staff.customerName,productName:product.name || 'Product',variantLabel:variantLabel(variants[index]!),
+        destinationName:destinationStore.name,sourceName:sourceStore?.name || (sourceStoreId===UNALLOCATED?'Unallocated stock':''),note,unitCost,
+      })));
+      return NextResponse.json({ok:true,results});
+    }
     const selectedVariant = variantProduct ? product.variants?.find((variant) => variant._key === variantId) : undefined;
     if (variantProduct && !selectedVariant) return NextResponse.json({ message: "Select a product variant so branch stock stays accurate." }, { status: 400 });
     if (selectedVariant && (selectedVariant as StockVariant & {retired?:boolean}).retired === true) {

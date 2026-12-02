@@ -156,6 +156,8 @@ export default function InventoryManagementPage() {
   const [movementProductSearch, setMovementProductSearch] = useState("");
   const [selectedVariantId, setSelectedVariantId] = useState("");
   const [variantSearch, setVariantSearch] = useState("");
+  const [variantQuantities,setVariantQuantities]=useState<Record<string,string>>({});
+  const [batchPending,setBatchPending]=useState<{body:Record<string,unknown>;count:number;uncertain:boolean}|null>(null);
   const [quantity, setQuantity] = useState("1");
   // Mobile number keyboards may not offer a minus key. Keep the quantity magnitude
   // positive and make the movement direction an explicit, accessible choice.
@@ -186,7 +188,7 @@ export default function InventoryManagementPage() {
   const pendingMovement = useRef<{signature:string;operationId:string}|null>(null);
 
   function openAction(nextAction: InventoryAction, productId?: string) {
-    if (!canChangeStock || (nextAction === "TRANSFER" && !canTransferStock)) return;
+    if (!canChangeStock || saving || batchPending || (nextAction === "TRANSFER" && !canTransferStock)) return;
     pendingMovement.current = null;
     setAction(nextAction);
     setReceiveReduction(false);
@@ -197,6 +199,7 @@ export default function InventoryManagementPage() {
     }
     setMessage(null);
     setSelectedVariantId("");
+    setVariantQuantities({});
     setVariantSearch("");
     setSourceStoreId("");
     setDestinationStoreId(role === "MANAGER" ? assignedStoreId : "");
@@ -354,6 +357,10 @@ export default function InventoryManagementPage() {
   const storeOnHandBefore = requiresVariant ? Number(destinationVariantBalance?.onHand || 0) : Number(destinationBalance?.onHand || 0);
   const storeIncomingBefore = requiresVariant ? Number(destinationVariantBalance?.incoming || 0) : Number(destinationBalance?.incoming || 0);
   const stockReduction = action === "RECEIVE" && receiveReduction;
+  const batchMode=requiresVariant && !stockReduction;
+  const batchEntries=Object.entries(variantQuantities).filter(([,value])=>value.trim()!=='');
+  const validBatch=batchEntries.length>0 && batchEntries.every(([id,value])=>selectedProductRaw?.variants?.some(v=>v.id===id) && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value)>0 && Number(value)<=1000000000);
+  const batchTotal=batchEntries.reduce((sum,[,value])=>sum+(Number(value)||0),0);
   const signedQuantity = inventoryQuantityFromMagnitude(quantity, stockReduction);
   const quantityIsValid = signedQuantity !== null;
   const enteredQuantity = signedQuantity ?? 0;
@@ -361,8 +368,9 @@ export default function InventoryManagementPage() {
   const projectedIncoming = action === "PURCHASE" && quantityIsValid ? storeIncomingBefore + enteredQuantity : action === "RECEIVE" && enteredQuantity > 0 && quantityIsValid ? storeIncomingBefore - enteredQuantity : storeIncomingBefore;
   const invalidReduction = stockReduction && quantityIsValid && storeOnHandBefore + enteredQuantity < 0;
   const movementBlocker = !selectedProductId ? "Select a product first."
-    : !quantityIsValid ? "Enter a whole-number quantity greater than zero."
-    : requiresVariant && !selectedVariantId ? "Select a product variant."
+    : batchMode && !validBatch ? "Enter a positive whole-number quantity for each variant you want to update."
+    : !batchMode && !quantityIsValid ? "Enter a whole-number quantity greater than zero."
+    : requiresVariant && !batchMode && !selectedVariantId ? "Select a product variant."
     : !destinationStoreId ? "Select a store or location."
     : invalidReduction ? "The reduction exceeds the stock available at this location."
     : stockReduction && note.trim().length < 5 ? "Enter a reason for the reduction (at least 5 characters) to enable Reduce stock."
@@ -373,14 +381,40 @@ export default function InventoryManagementPage() {
   const unallocated = Math.max(0, Number(selectedProductRaw?.unallocatedOnHand || 0));
 
   async function submitMovement() {
-    if (!canChangeStock || !action || !selectedProductId || (requiresVariant && !selectedVariantId)) return;
-    if (movementBlocker) {
+    if (!canChangeStock || saving || !action || !selectedProductId || (requiresVariant && !batchMode && !selectedVariantId)) return;
+    if (movementBlocker && !batchPending) {
       setMessage(movementBlocker);
       return;
     }
     setSaving(true);
     setMessage(null);
     try {
+      if (batchMode || batchPending) {
+        const pending=batchPending || {body:{action,productId:selectedProductId,sourceStoreId:action==='TRANSFER'?sourceStoreId:undefined,destinationStoreId,note,
+          lines:batchEntries.map(([variantId,value])=>({variantId,quantity:Number(value),operationId:`dbk69-${crypto.randomUUID()}`}))},count:batchEntries.length,uncertain:false};
+        setBatchPending(pending);
+        try {
+          const response=await fetch('/api/backoffice/inventory/movements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pending.body)});
+          const payload=await response.json().catch(()=>null);
+          if (!response.ok || payload?.ok!==true || !Array.isArray(payload.results) || payload.results.length!==pending.count) {
+            // A first definite rejection is editable. An uncertain response must
+            // reuse the original IDs; never issue a second batch automatically.
+            if (!pending.uncertain && [400,403,404,409].includes(response.status)) setBatchPending(null);
+            else setBatchPending({...pending,uncertain:true});
+            setMessage(`${payload?.message || 'Unable to confirm the batch.'}${!pending.uncertain && [400,403,404,409].includes(response.status)?'':' Retry this same batch; do not create a replacement until stock history is checked.'}`);
+            return;
+          }
+          setBatchPending(null);
+          setMessage(`${pending.count} variant movement(s) recorded. Stock history has been retained for each variant.`);
+          setVariantQuantities({});
+          setNote('');
+          await Promise.all([refresh(),loadMovements()]).catch(()=>setMessage('Batch recorded. Refresh inventory to see the updated balances.'));
+        } catch {
+          setBatchPending({...pending,uncertain:true});
+          setMessage('Batch outcome is unconfirmed. Retry the same batch without changing it; check movement history before leaving this page.');
+        }
+        return;
+      }
       const operation = {
         action,
         productId: selectedProductId,
@@ -473,12 +507,24 @@ export default function InventoryManagementPage() {
         <section ref={actionSectionRef} className="scroll-mt-6 mx-4 mt-6 rounded-2xl border hairline bg-[var(--paper)] p-4 sm:mx-6 sm:p-6 lg:mx-8">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div><p className="kicker text-[var(--muted)]">{actionCopy[action].kicker}</p><h2 className="mt-2 text-xl font-semibold">{actionCopy[action].title}</h2></div>
-            <div className="flex flex-wrap items-center gap-2"><div className="inline-flex flex-wrap rounded-2xl border hairline bg-[var(--paper-2)] p-1 sm:rounded-full">{((canTransferStock ? ["PURCHASE","RECEIVE","TRANSFER"] : ["PURCHASE","RECEIVE"]) as InventoryAction[]).map((value)=><button key={value} type="button" onClick={()=>openAction(value)} className={`rounded-full px-4 py-2 text-xs font-semibold ${action===value?"bg-[var(--brand-green)] !text-soft-cream":""}`}>{value === "PURCHASE" ? "Purchase stock" : value === "RECEIVE" ? "Receive stock" : "Transfer stock"}</button>)}</div><button type="button" onClick={()=>setAction(null)} className="px-2 py-2 text-xs underline">Cancel</button></div>
+            <div className="flex flex-wrap items-center gap-2"><div className="inline-flex flex-wrap rounded-2xl border hairline bg-[var(--paper-2)] p-1 sm:rounded-full">{((canTransferStock ? ["PURCHASE","RECEIVE","TRANSFER"] : ["PURCHASE","RECEIVE"]) as InventoryAction[]).map((value)=><button key={value} type="button" disabled={saving || Boolean(batchPending)} onClick={()=>openAction(value)} className={`rounded-full px-4 py-2 text-xs font-semibold ${action===value?"bg-[var(--brand-green)] !text-soft-cream":""}`}>{value === "PURCHASE" ? "Purchase stock" : value === "RECEIVE" ? "Receive stock" : "Transfer stock"}</button>)}</div><button type="button" disabled={saving || Boolean(batchPending)} onClick={()=>setAction(null)} className="px-2 py-2 text-xs underline">Cancel</button></div>
           </div>
 
-          <div className="mt-5 grid gap-4 lg:grid-cols-12">
-            <div className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12"><span>Product</span><div className="grid min-w-0 gap-3 sm:grid-cols-2"><div className="relative min-w-0"><Search size={14} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"/><input value={movementProductSearch} onChange={(event)=>setMovementProductSearch(event.target.value)} placeholder="Search product name or SKU" aria-label="Search stock movement products" className="min-h-11 w-full rounded-xl border hairline bg-white py-2.5 pl-10 pr-4 font-normal" /></div><div className="relative min-w-0"><select value={selectedProductId} aria-label="Select product for stock movement" onChange={(e)=>{setSelectedProductId(e.target.value);setSelectedVariantId("");setVariantSearch("");}} className="min-h-12 w-full appearance-none rounded-xl border hairline bg-white py-2.5 pl-4 pr-11 font-normal"><option value="">{movementProductOptions.length ? "Select product" : "No matching products"}</option>{movementProductOptions.map((item)=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"/></div></div></div>
-            {requiresVariant && <div className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12">
+          <fieldset disabled={saving || Boolean(batchPending)} className="mt-5 grid min-w-0 gap-4 lg:grid-cols-12">
+            <div className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12"><span>Product</span><div className="grid min-w-0 gap-3 sm:grid-cols-2"><div className="relative min-w-0"><Search size={14} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"/><input value={movementProductSearch} onChange={(event)=>setMovementProductSearch(event.target.value)} placeholder="Search product name or SKU" aria-label="Search stock movement products" className="min-h-11 w-full rounded-xl border hairline bg-white py-2.5 pl-10 pr-4 font-normal" /></div><div className="relative min-w-0"><select value={selectedProductId} aria-label="Select product for stock movement" onChange={(e)=>{setSelectedProductId(e.target.value);setSelectedVariantId("");setVariantQuantities({});setVariantSearch("");}} className="min-h-12 w-full appearance-none rounded-xl border hairline bg-white py-2.5 pl-4 pr-11 font-normal"><option value="">{movementProductOptions.length ? "Select product" : "No matching products"}</option>{movementProductOptions.map((item)=><option key={item.id} value={item.id}>{item.name} · {item.sku}</option>)}</select><ChevronDown size={15} className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"/></div></div></div>
+            {batchMode && <div className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12">
+              <label htmlFor="inventory-batch-search">Find variants</label>
+              <input id="inventory-batch-search" type="search" value={variantSearch} onChange={event=>setVariantSearch(event.target.value)} placeholder="Search colour, size or SKU" className="min-h-10 rounded-xl border hairline bg-white px-3 font-normal" />
+              <p className="font-normal text-[var(--muted)]">Enter quantities for the variants you want to update. Leave the other fields blank. All selected rows save together.</p>
+              <div className="max-h-96 overflow-auto rounded-xl border hairline"><table className="w-full text-left"><thead><tr><th className="p-3">Variant</th><th className="p-3">On hand</th><th className="p-3">Incoming</th><th className="p-3">Quantity</th></tr></thead><tbody>{visibleVariants.map(variant=>{
+                const location=action==='TRANSFER'?sourceStoreId:destinationStoreId;
+                const balance=selectedProductRaw && location ? balanceFor(selectedProductRaw,location)?.variants?.find(v=>v.variantId===variant.id):undefined;
+                const label=variant.title || [variant.colour,variant.size].filter(Boolean).join(' · ') || variant.sku || variant.id;
+                return <tr key={variant.id} className="border-t hairline"><td className="p-3">{label}</td><td className="p-3">{location && location!==UNALLOCATED ? balance?.onHand ?? 0 : '—'}</td><td className="p-3">{location && location!==UNALLOCATED ? balance?.incoming ?? 0 : '—'}</td><td className="p-2"><input aria-label={`Quantity for ${label}`} inputMode="numeric" value={variantQuantities[variant.id] || ''} onChange={e=>setVariantQuantities(current=>({...current,[variant.id]:e.target.value}))} placeholder="0" className="w-20 rounded-lg border hairline bg-white px-2 py-2 font-normal" /></td></tr>;
+              })}</tbody></table></div>
+              <p>{batchEntries.length} selected · {batchTotal.toLocaleString('en-KE')} units (including rows hidden by search)</p>
+            </div>}
+            {requiresVariant && !batchMode && <div className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12">
               <label htmlFor="inventory-variant-search">Find variant</label>
               <input id="inventory-variant-search" type="search" value={variantSearch} onChange={(event) => setVariantSearch(event.target.value)} placeholder="Search colour, size or SKU" className="min-h-10 w-full rounded-xl border hairline bg-white px-3 font-normal" />
               <label htmlFor="inventory-variant-select">Variant to {action === "PURCHASE" ? "purchase" : action === "RECEIVE" ? "receive" : "transfer"}</label>
@@ -493,19 +539,19 @@ export default function InventoryManagementPage() {
               </div>
               <p className="text-[11px] text-[var(--muted)]">On a phone, select <strong>Reduce existing stock</strong>, then enter 32 to subtract 32 units. A minus key is not needed.</p>
             </div>}
-            <label className={`flex min-w-0 flex-col gap-2 self-start text-xs font-semibold ${action === "TRANSFER" ? "lg:col-span-4" : "lg:col-span-6"}`}>Quantity of units<input type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={quantity} onChange={(e)=>{
+            {!batchMode && <label className={`flex min-w-0 flex-col gap-2 self-start text-xs font-semibold ${action === "TRANSFER" ? "lg:col-span-4" : "lg:col-span-6"}`}>Quantity of units<input type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" value={quantity} onChange={(e)=>{
               const next = e.target.value.trim();
               if (action === "RECEIVE" && next.startsWith("-")) { setReceiveReduction(true); setQuantity(next.slice(1)); }
               else setQuantity(next);
             }} className="min-h-12 w-full rounded-xl border hairline bg-white px-4 py-2.5 font-normal" aria-describedby={action === "RECEIVE" ? "receive-quantity-help" : undefined}/>
               {action === "RECEIVE" && <span id="receive-quantity-help" className="text-[11px] font-normal text-[var(--muted)]">{stockReduction ? `Reduction: −${quantity || "0"} units` : `Receipt: +${quantity || "0"} units`}</span>}
-            </label>
+            </label>}
             {(action === "PURCHASE" || action === "RECEIVE") && <StoreSelect label="Store / location" value={destinationStoreId} onChange={setDestinationStoreId} locations={role === "MANAGER" ? storeLocations.filter(store => store._id === assignedStoreId) : storeLocations} disabled={role === "MANAGER"} wide/>}
             {action === "TRANSFER" && <><StoreSelect label="Source store" value={sourceStoreId} onChange={setSourceStoreId} locations={storeLocations} includeUnallocated={(role === "ADMIN" || role === "STORE") && unallocated > 0}/><StoreSelect label="Destination store" value={destinationStoreId} onChange={setDestinationStoreId} locations={storeLocations.filter((store)=>store._id!==sourceStoreId)}/></>}
             <label className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12">{stockReduction ? "Reason for reduction (required)" : "Note / reference"}<input value={note} onChange={(e)=>setNote(e.target.value)} maxLength={500} placeholder={stockReduction ? "e.g. Damaged stock correction" : action === "PURCHASE" ? "Supplier, invoice or PO reference" : "Optional reference"} className="min-h-12 w-full rounded-xl border hairline bg-white px-4 py-2.5 font-normal"/>{stockReduction && <span className="text-[11px] font-normal text-[var(--muted)]">Minimum 5 characters. The reason is saved in stock history.</span>}</label>
-          </div>
+          </fieldset>
 
-          {(action === "PURCHASE" || action === "RECEIVE") && selectedProductRaw && destinationStoreId && (!requiresVariant || selectedVariantId) && <div className="mt-4 rounded-xl border hairline bg-[var(--paper-2)] p-4 text-xs" role="status" aria-live="polite">
+          {!batchMode && (action === "PURCHASE" || action === "RECEIVE") && selectedProductRaw && destinationStoreId && (!requiresVariant || selectedVariantId) && <div className="mt-4 rounded-xl border hairline bg-[var(--paper-2)] p-4 text-xs" role="status" aria-live="polite">
             <p className="font-semibold">{requiresVariant ? "Selected variant" : "Product"} · {storeLocations.find((store) => store._id === destinationStoreId)?.name || "Store"}</p>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
               <p>On hand: <strong>{storeOnHandBefore.toLocaleString("en-KE")} → {Number.isFinite(projectedOnHand) ? projectedOnHand.toLocaleString("en-KE") : "—"}</strong></p>
@@ -519,12 +565,12 @@ export default function InventoryManagementPage() {
             <div><p className="text-[9px] uppercase tracking-[0.08em] text-[var(--muted)]">Company on hand</p><p className="mt-1 font-semibold">{selectedProductRaw.companyOnHand ?? selectedProductRaw.onHand}</p></div>
             {Number(selectedProductRaw.unclassifiedOnHand||0)>0 && <div className="text-amber-800"><p className="text-[9px] font-semibold uppercase">Awaiting variant allocation</p><p>{selectedProductRaw.unclassifiedOnHand} units · not sellable until allocated in the Admin product editor.</p></div>}
             <div><p className="text-[9px] uppercase tracking-[0.08em] text-[var(--muted)]">Selected source on hand</p><p className="mt-1 font-semibold">{sourceStoreId === UNALLOCATED ? unallocated : Math.max(0, Number(selectedSourceBalance?.onHand || 0))}</p></div>
-            <div><p className="text-[9px] uppercase tracking-[0.08em] text-[var(--muted)]">Selected variant</p><p className="mt-1 font-semibold">{selectedVariant ? `${selectedVariant.stockQuantity} on hand` : "—"}</p></div>
-            {!hideProcurement && <div><p className="text-[9px] uppercase tracking-[0.08em] text-[var(--muted)]">Movement value</p><p className="mt-1 font-semibold">{formatKes(Number(quantity || 0) * selectedProductRaw.unitCost)}</p></div>}
+            <div><p className="text-[9px] uppercase tracking-[0.08em] text-[var(--muted)]">Selected variant</p><p className="mt-1 font-semibold">{batchMode ? `${batchEntries.length} selected` : selectedVariant ? `${selectedVariant.stockQuantity} on hand` : "—"}</p></div>
+            {!hideProcurement && <div><p className="text-[9px] uppercase tracking-[0.08em] text-[var(--muted)]">Movement value</p><p className="mt-1 font-semibold">{formatKes((batchMode?batchTotal:Number(quantity || 0)) * selectedProductRaw.unitCost)}</p></div>}
           </div>}
 
           {message && <div role="status" aria-live="polite" className="mt-5 rounded-xl border hairline bg-[var(--paper-2)] px-4 py-3 text-xs font-medium">{message}</div>}
-          <div className="mt-5 flex flex-col gap-3 border-t hairline pt-5 sm:flex-row sm:items-center sm:justify-between"><div className="max-w-2xl"><p className="text-[10px] leading-relaxed text-[var(--muted)]">{stockReduction ? "This operation reduces existing stock at the selected store without affecting incoming units. A reason is required for the audit trail." : actionCopy[action].help}</p>{movementBlocker && !saving && <p role="alert" className="mt-2 text-xs font-semibold text-amber-800">{movementBlocker}</p>}</div><button type="button" disabled={saving || Boolean(movementBlocker)} onClick={()=>void submitMovement()} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[var(--brand-green)] px-6 text-xs font-semibold !text-soft-cream disabled:cursor-not-allowed disabled:opacity-50">{action === "PURCHASE" ? <PackagePlus size={14}/> : action === "RECEIVE" ? <ArrowDownToLine size={14}/> : <Send size={14}/>} {saving?"Saving…":stockReduction ? "Reduce stock" : actionCopy[action].submit}</button></div>
+          <div className="mt-5 flex flex-col gap-3 border-t hairline pt-5 sm:flex-row sm:items-center sm:justify-between"><div className="max-w-2xl"><p className="text-[10px] leading-relaxed text-[var(--muted)]">{stockReduction ? "This operation reduces existing stock at the selected store without affecting incoming units. A reason is required for the audit trail." : actionCopy[action].help}</p>{movementBlocker && !saving && <p role="alert" className="mt-2 text-xs font-semibold text-amber-800">{movementBlocker}</p>}</div><button type="button" disabled={saving || (!batchPending && Boolean(movementBlocker))} onClick={()=>void submitMovement()} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[var(--brand-green)] px-6 text-xs font-semibold !text-soft-cream disabled:cursor-not-allowed disabled:opacity-50">{action === "PURCHASE" ? <PackagePlus size={14}/> : action === "RECEIVE" ? <ArrowDownToLine size={14}/> : <Send size={14}/>} {saving?"Saving…":batchPending ? "Retry same batch" : stockReduction ? "Reduce stock" : actionCopy[action].submit}</button></div>
         </section>
       )}
 

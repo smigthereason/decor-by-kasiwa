@@ -110,6 +110,9 @@ async function readApiResponse<T extends Record<string, unknown>>(response: Resp
   }
 
   const compact = text.replace(/\s+/g, " ").trim();
+  if (/^\s*<(!doctype\s+html|html|head|body)\b/i.test(text) || response.headers.get("content-type")?.includes("text/html")) {
+    return { message: `The server returned an unexpected page (${response.status}). Reload to verify the product before retrying.` } as T & { message?: string };
+  }
   if (/request entity too large|payload too large|function_payload_too_large/i.test(compact)) {
     return {
       message: "The selected image upload is too large for the server. Keep the combined new image uploads below 4 MB and try again.",
@@ -262,6 +265,7 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
   // product revision would reject an otherwise safe zero-stock retirement.
   async function updateRegisteredVariantStatus(variantKey: string, retired: boolean) {
     if (!productId || !canRemoveImages || saving) return;
+    if (!product?._rev) { setMessage("Reload the product before changing variant status."); return; }
     if (!window.confirm(`${retired ? 'Remove this zero-stock variant from sales' : 'Restore this variant to sales'} now? This action saves immediately and reloads the editor. Other unsaved product edits will be discarded; save those first if needed.`)) return;
     setSaving(true);
     setMessage(null);
@@ -269,7 +273,7 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
       const response = await fetch(`/api/backoffice/products/${encodeURIComponent(productId)}/variant-status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ variantKey, retired }),
+        body: JSON.stringify({ variantKey, retired, expectedRevision: product._rev }),
         cache: 'no-store',
       });
       const payload = await readApiResponse<{ revision?: string; code?: string; ok?: boolean }>(response);

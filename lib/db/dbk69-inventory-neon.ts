@@ -56,7 +56,7 @@ export type Dbk69AdminOperation = {
   unitCost: number;
 };
 
-export async function dbk69ApplyAdminOperation(input: Dbk69AdminOperation) {
+function prepareAdminOperation(input: Dbk69AdminOperation, sql: ReturnType<typeof getNeonSql>) {
   if (!dbk69InventoryEnabled() || process.env.DBK69_INVENTORY_ADMIN !== 'enabled') {
     throw new Error('Neon inventory administration has not been approved');
   }
@@ -88,17 +88,33 @@ export async function dbk69ApplyAdminOperation(input: Dbk69AdminOperation) {
     sourceName:input.quantity < 0 ? 'Stock adjustment' : (input.sourceName || ''),destinationName:input.destinationName,
     unitCost:Number(input.unitCost.toFixed(2)),note:input.note || '',
   };
-  const rows = input.quantity < 0 ? await getNeonSql()`
+  return input.quantity < 0 ? sql`
     SELECT public.dbk69_apply_stock_reduction(
       ${input.operationId},${JSON.stringify(payload)}::jsonb,${JSON.stringify(meta)}::jsonb
     ) AS result
-  ` : await getNeonSql()`
+  ` : sql`
     SELECT public.dbk69_apply_inventory(
       ${input.operationId},${JSON.stringify(payload)}::jsonb,${JSON.stringify(meta)}::jsonb
     ) AS result
   `;
+}
+
+export async function dbk69ApplyAdminOperation(input: Dbk69AdminOperation) {
+  const rows = await prepareAdminOperation(input, getNeonSql());
   if (!rows[0]?.result) throw new Error('Neon inventory operation did not return a result');
   return rows[0].result as Record<string,unknown>;
+}
+
+// All rows use the same approved ledger functions in ONE transaction. Queries are
+// lazy Neon query promises; a rejected line rolls back every new movement.
+export async function dbk185ApplyVariantBatch(inputs: Dbk69AdminOperation[]) {
+  if (!inputs.length || inputs.length > 100 || new Set(inputs.map(i=>i.operationId)).size !== inputs.length || new Set(inputs.map(i=>i.variantId)).size !== inputs.length || inputs.some(i=>!i.variantId || i.quantity<=0 || i.productId!==inputs[0].productId || i.type!==inputs[0].type || i.sourceStoreId!==inputs[0].sourceStoreId || i.destinationStoreId!==inputs[0].destinationStoreId || i.actorId!==inputs[0].actorId)) throw new Error('Invalid Neon inventory operation batch');
+  const sql = getNeonSql();
+  const ordered = [...inputs].sort((a,b)=>a.variantId!.localeCompare(b.variantId!));
+  const queries = ordered.map(input=>prepareAdminOperation(input,sql));
+  const results = await sql.transaction(queries);
+  if (results.length !== ordered.length || results.some(rows=>!rows[0]?.result)) throw new Error('Inventory batch outcome must be verified using the original operation IDs');
+  return results.map((rows,index)=>({variantId:ordered[index].variantId,result:rows[0].result}));
 }
 
 /** Protect audited signed reductions from DBK-125's positive-receipt correction path. */
