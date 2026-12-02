@@ -62,7 +62,7 @@ test('photo shortlist supports natural pointer follow-up without adding a produc
 test('DBK167 exact customer named order keeps decimal dimension, quantity and option',async()=>{
  const h=harness();await h.say('SEARCH rose petals');
  const r=await h.say('Place an order for the 3.5 rose petals\nJust 1 please');
- assert.match(r,/3.5 Cm Rose Petals has options/);assert.match(r,/White.*KES 9/);assert.doesNotMatch(r,/5.5 Cm Rose/);assert.equal(h.cart().length,0);
+ assert.match(r,/1 × 3\.5 Cm Rose Petals/);assert.match(r,/available options:/);assert.match(r,/White.*KES 9/);assert.doesNotMatch(r,/5.5 Cm Rose/);assert.equal(h.cart().length,0);
  const added=await h.say('White');assert.match(added,/added 1 × 3.5 Cm Rose Petals \(White\)/);assert.match(added,/Cart total: KES 9/);assert.equal(h.cart()[0].quantity,1);assert.equal(h.cart()[0].variant_id,'white');
  assert.match(await h.say('Yes'),/Your order total is KES 9/);assert.equal(h.stats().calls,0);
 });
@@ -478,4 +478,29 @@ test('DBK184E Kabete split county confirmation goes directly to payment question
  try{for(const answer of ['Yes\nKiambu county','Yes, Kiambu County','Kabete, Kiambu county','Yes']){const h=harness([],{suggestedCounty:'Kiambu'});h.setCart();await h.say('Check out');assert.match(await h.say('Delivery kabete'),/Is your delivery county Kiambu County/);assert.deepEqual(h.context(),{location:'kabete',county:''});const r=await h.say(answer);assert.match(r,/Delivery confirmed.*kabete, Kiambu County.*Products: KES 20. Delivery: KES 150. Total: KES 170.*Shall I send an M-PESA payment prompt/i);assert.equal(h.stats().calls,0);assert.match(await h.say('Send M-PESA prompt'),/KES 170/);assert.equal(h.stats().calls,1);}
  const h=harness([],{suggestedCounty:'Kiambu'});h.setCart();await h.say('Check out');await h.say('Delivery kabete');process.env.DBK183K_STANDARD_DELIVERY_PAYMENTS='NO';assert.match(await h.say('Yes\nKiambu county'),/Standard delivery payment is not yet available/);assert.equal(h.stats().calls,0);assert.deepEqual(h.context(),{location:'kabete',county:'Kiambu'});
  }finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+// DBK187: exact customer transcript, retain quantity through quoted product and variant.
+const dbk187Cherry={id:'cherry',name:'LED Cherry Blossom Lights',slug:'led-cherry-blossom-lights',price:300,stockQuantity:20,variants:true,variantOptions:[{id:'pink',label:'pink',price:300,stockQuantity:10},{id:'white',label:'white',price:300,stockQuantity:10}],imageUrl:'https://cdn.sanity.io/images/project/production/cherry.jpg'};
+const dbk187Candles={id:'candles',name:'4 pcs Led Candles',slug:'4-pcs-led-candles',price:1500,stockQuantity:10,variants:false};
+test('DBK187 quoted cherry blossom, 5 PCs, pink retains all five and does not search candles',async()=>{
+ const h=harness([dbk187Cherry,dbk187Candles]);
+ assert.match(await h.say('I want pink cherry blossom lights'),/LED Cherry Blossom Lights/);
+ assert.match(await h.say('I want this one',{query:null,productSlug:dbk187Cherry.slug}),/How many/);
+ const options=await h.answer('5 PCs');assert.match(options.reply,/pink/);assert.doesNotMatch(options.reply,/Candles/);assert.equal(h.cart().length,0);
+ assert.match(await h.say('pink'),/added 5 × LED Cherry Blossom Lights \(pink\)/);assert.deepEqual(h.cart(),[{product_id:'cherry',quantity:5,variant_id:'pink'}]);assert.equal(h.stats().calls,0);
+});
+test('DBK187 equivalent quantities and Kenyan phrasing are scoped to selected product',async()=>{
+ for(const phrase of ['5pcs','5 pc','5 pieces','five pcs','nipee 5 pcs','Nataka tano','tano tafadhali']){
+  const h=harness([dbk187Cherry,dbk187Candles]);await h.say('I want pink cherry blossom lights');await h.say('I want this one',{query:null,productSlug:dbk187Cherry.slug});
+  const options=await h.say(phrase);assert.match(options,/5 × LED Cherry Blossom Lights/ ,phrase);assert.match(options,/pink/);assert.doesNotMatch(options,/Candles/);assert.equal(h.cart().length,0);assert.match(await h.say('pink please'),/added 5 ×/);assert.equal(h.cart()[0].quantity,5);assert.equal(h.stats().calls,0);
+ }
+});
+test('DBK187 quantity with no selected product or unavailable stock never searches pcs or charges',async()=>{
+ const no=harness([dbk187Cherry,dbk187Candles]);assert.match(await no.say('5 PCs'),/Which product/);assert.equal(no.cart().length,0);assert.equal(no.stats().calls,0);
+ const h=harness([dbk187Cherry,dbk187Candles]);await h.say('I want pink cherry blossom lights');await h.say('I want this one',{query:null,productSlug:dbk187Cherry.slug});assert.match(await h.say('21 pcs'),/between 1 and 20/);assert.match(await h.say('11 pcs'),/can’t verify stock/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+});
+test('DBK187 actual checkout preserves quantity and delivery total, and only explicit assent initiates payment',async()=>{
+ const flags={DBK183K_STANDARD_DELIVERY_PAYMENTS:'YES',DBK_INVENTORY_BACKEND:'neon',DBK62_POS_BACKEND:'neon',DBK103_WA_NEON_STOCK_ENABLED:'YES',DBK36_WA_AUTO_STOCK_ENABLED:'YES',DBK136_WA_UNIFIED_WORKFLOW:'YES'};const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
+ try{const h=harness([dbk187Cherry,dbk187Candles]);await h.say('I want pink cherry blossom lights');await h.say('I want this one',{query:null,productSlug:dbk187Cherry.slug});await h.say('5 PCs');const added=await h.say('pink');assert.match(added,/Cart total: KES 1,500/);assert.match(added,/Just tell me what you’d like to do/);assert.match(await h.say('I want to pay'),/KES 1,500/);assert.match(await h.say('Kathiani, Machakos'),/Products: KES 1,500. Delivery: KES 200. Total: KES 1,700/);assert.equal(h.stats().calls,0);assert.match(await h.say('Yes'),/KES 1,700/);assert.equal(h.stats().calls,1);assert.equal(h.order().cart_snapshot[0].quantity,5);}finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 });

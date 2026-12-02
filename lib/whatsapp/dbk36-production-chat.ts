@@ -611,7 +611,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const clearPending=async()=>{await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL`;};
   const clearPurchase=async()=>{await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=NULL,pending_purchase_stage=NULL WHERE wa_id=${waId} AND pending_purchase_stage IS NOT NULL`;};
   const offer=(item:SaleItem,unit:number,stock:number|null)=>{const tier=getWholesaleTier(item);return tier&&tier.wholesalePrice<unit&&stock!==null&&stock>=tier.wholesaleMinQuantity&&tier.wholesaleMinQuantity<=20?` · Buy ${tier.wholesaleMinQuantity}+ at ${money(tier.wholesalePrice)} each`:'';};
-  const describe=(item:SaleItem,options:SalesVariant[])=>({reply:`Great choice! ${safe(item.name)} has options:\n\n${options.map((v,i)=>`${i+1}. ${safe(v.label)} — ${money(v.price)}${offer(item,v.price,v.stockQuantity)}`).join('\n')}\n\nWhich would you like?`,images:options.flatMap((v,i)=>v.imageUrl?[{url:v.imageUrl,caption:`${i+1}. ${safe(v.label)} — ${money(v.price)}${offer(item,v.price,v.stockQuantity)}`}]:[])});
+  const describe=(item:SaleItem,options:SalesVariant[],qty?:number)=>({reply:`${qty?`Sure, ${qty} × ${safe(item.name)}. Here are the available options:`:`Great choice! ${safe(item.name)} has options:`}\n\n${options.map((v,i)=>`${i+1}. ${safe(v.label)} — ${money(v.price)}${offer(item,v.price,v.stockQuantity)}`).join('\n')}\n\nWhich would you like?`,images:options.flatMap((v,i)=>v.imageUrl?[{url:v.imageUrl,caption:`${i+1}. ${safe(v.label)} — ${money(v.price)}${offer(item,v.price,v.stockQuantity)}`}]:[])});
   async function addItem(item:SaleItem,qty:number,variant?:SalesVariant):Promise<Answer>{
     const stock=variant?variant.stockQuantity:item.stockQuantity;
     if(stock===null||stock<qty){await flagReview('Stock verification');return reply('That quantity is not currently confirmed in stock. I’ve asked our sales team to check it. Would you like another option meanwhile?');}
@@ -903,7 +903,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       if(!options.length){await flagReview('Stock verification');return reply('I can’t confirm stock for the requested option and quantity. I’ve asked our sales team to check it for you.');}
       await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=${item.id},pending_variant_quantity=${qty},pending_variant_ids=${JSON.stringify(options.map(v=>v.id))}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
       await clearPurchase();
-      return describe(item,options);
+      return describe(item,options,qty);
     }
     return addItem(item,qty);
   }
@@ -979,7 +979,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const previous=await readBrowse();
     if(previous.state?.asked&&/describe its colour|another type of product|what type of product/i.test(await shoppingReply())){const query=((previous.state.category?previous.state.category+' ':'')+text.slice(0,75)).slice(0,150);return browsePage(query,{...previous.state,query,category:browseCategory(query,products),seen:[]},previous.state.photo);}
   }
-  if(fresh&&!/\b(?:pay|payment|mpesa|stk|cart|checkout|order|cancel|deliver|delivery|refund|remove|add|not|don't|dont|no|except)\b/i.test(text)){
+  if(fresh&&!purchaseFollowup(text)&&!/\b(?:pay|payment|mpesa|stk|cart|checkout|order|cancel|deliver|delivery|refund|remove|add|not|don't|dont|no|except)\b/i.test(text)){
     const {items,groups}=groupedMatches(text,products);
     if(/^(?:nitumie|nitumieni|tuma)\s+(?:hizo |hizi |hiyo |hii )?(?:dummy|faux|decorative|display) books?[.!?]*$/i.test(text)||/^(?:dummy|faux|decorative|display) books?[.!?]*$/i.test(text))return showSearch(text);
     if(items.length&&(groups.length>1||/\b(?:dummy books?|decorative books?|faux books?|vace|vaces|donate|knotted|ni how much|bei gani|bei ngapi)\b/i.test(text)||/^(?:need|nataka|naomba|nitumie|nitumieni|tuma)\s+/i.test(text)))return showSearch(text);
@@ -1090,7 +1090,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       if(!options.length){await flagReview('Stock verification');return reply(`I can’t verify stock for ${safe(item.name)} in that quantity. I’ve asked our sales team to check. Would you like another option meanwhile?`);}
       await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=${item.id},pending_variant_quantity=${qty},pending_variant_ids=${JSON.stringify(options.map(v=>v.id))}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
       await clearPurchase();
-      return describe(item,options);
+      return describe(item,options,qty);
     }
     return addItem(item,qty);
   }
