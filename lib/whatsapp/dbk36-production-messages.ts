@@ -107,7 +107,7 @@ export async function processProductionWhatsAppQueue(limit=3){
         // Never interpret an image caption or vision output as payment consent.
         const image=m.message_type==='image'?await ensureInboundImage(id):null;
         const visual=m.message_type==='image'?{...await analyzeInboundImage(image,text),...(image?{image}:{})}:
-          m.context_provider_id&&referenceQuestion(text)?(await referencedVisual(wa,String(m.context_provider_id))||{query:null}):undefined;
+          m.context_provider_id&&referenceQuestion(text)?(await referencedVisual(wa,String(m.context_provider_id))||{query:null,visionStatus:'unavailable' as const}):undefined;
         const answer=await handleProductionChat(wa,text,visual);
         await sendRecordedWhatsApp(wa,lock+':0','AI','Kasiwa',answer.reply);
         let index=0;

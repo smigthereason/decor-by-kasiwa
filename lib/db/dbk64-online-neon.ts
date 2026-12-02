@@ -84,7 +84,9 @@ export async function dbk64AssertCheckoutStock(storeId: string, lines: Array<{
     seen.add(key);
     const available = row.on_hand == null ? 0 : Number(row.on_hand);
     if (!Number.isSafeInteger(available) || available < 0) throw new Error('Online checkout inventory is unavailable.');
-    if (available < item.quantity) throw new Error(`${item.name} has only ${available} units available at our online fulfilment store. Please adjust your bag or contact our sales team.`);
+    if (available < item.quantity) throw new Error(available === 0
+      ? `${item.name} is out of stock. Please update your bag or contact our sales team.`
+      : `${item.name} is not available in the requested quantity. Please reduce the quantity or contact our sales team.`);
   }
   if (seen.size !== required.size) throw new Error('Online checkout inventory is unavailable.');
 }

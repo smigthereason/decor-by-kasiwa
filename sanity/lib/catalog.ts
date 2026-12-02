@@ -1273,7 +1273,9 @@ function withNeonCatalogBalance(product: StoreProduct, rows: Dbk69Balance[], sto
   return {
     ...product,
     stockQuantity:onHand,
-    stock:product.available === false ? 'Unavailable' : onHand > 0 ? `${onHand} in stock` : 'Out of stock',
+    // Public catalogue text must not advertise internal balances; POS retains its detailed label.
+    stock:storeId ? (product.available === false ? 'Unavailable' : onHand > 0 ? `${onHand} in stock` : 'Out of stock')
+      : product.available === false || onHand <= 0 ? 'Out of stock' : 'In stock',
     variants:(product.variants || []).map(v => ({
       ...v,stockQuantity:mapped.variants?.find(m => m.id === v.id)?.stockQuantity || 0,
     })),

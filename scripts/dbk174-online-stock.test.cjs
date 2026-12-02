@@ -21,11 +21,11 @@ async function withEnv(fn){const env={DBK_INVENTORY_BACKEND:'neon',DBK64_ONLINE_
 const line=(variantId,quantity=1)=>({productId:'p1',variantId,quantity,name:'Plant'});
 const row=(variant_id,on_hand)=>({product_id:'p1',variant_id,on_hand});
 test('all requested SKUs are checked at the selected store, and missing balance blocks payment',()=>withEnv(async()=>{
- const h=harness([row('green',null)]);await assert.rejects(h.load('lib/db/dbk64-online-neon.ts').dbk64AssertCheckoutStock('tumaini',[line('green')]),/only 0 units/);
+ const h=harness([row('green',null)]);await assert.rejects(h.load('lib/db/dbk64-online-neon.ts').dbk64AssertCheckoutStock('tumaini',[line('green')]),/^Error: Plant is out of stock\. Please update your bag or contact our sales team\.$/);
  assert.equal(h.calls.length,1);assert.equal(h.calls[0].args[1],'tumaini');assert.match(h.calls[0].query,/b\.variant_id=r\."variantId" AND b\.location_id=/);
 }));
 test('duplicate cart lines aggregate exact SKU quantities, and other variants cannot cover a shortage',()=>withEnv(async()=>{
- const h=harness([row('green',3),row('pink',100)]);await assert.rejects(h.load('lib/db/dbk64-online-neon.ts').dbk64AssertCheckoutStock('tumaini',[line('green',2),line('green',2),line('pink')]),/only 3 units/);
+ const h=harness([row('green',3),row('pink',100)]);await assert.rejects(h.load('lib/db/dbk64-online-neon.ts').dbk64AssertCheckoutStock('tumaini',[line('green',2),line('green',2),line('pink')]),/^Error: Plant is not available in the requested quantity\. Please reduce the quantity or contact our sales team\.$/);
  assert.deepEqual(JSON.parse(h.calls[0].args[0]),[{productId:'p1',variantId:'green',quantity:4},{productId:'p1',variantId:'pink',quantity:1}]);
 }));
 test('standard products with blank variant use actual on-hand, not incoming or catalogue totals',()=>withEnv(async()=>{
@@ -38,7 +38,7 @@ test('invalid, duplicate or missing result rows fail closed',()=>withEnv(async()
 }));
 function input(cart){return {email:'test@example.com',address:{fullName:'Test',phone:'0700000000',address1:'Test',city:'Nairobi',region:'Nairobi',country:'Kenya'},cart,paymentMethod:'mobile_money',callbackBaseUrl:'https://example.com'};}
 test('actual checkout stops before workflow, pending order or Paystack on unmanaged product with missing store stock',()=>withEnv(async()=>{
- const h=harness([row('',null)],[{_id:'p1',name:'Plant',price:100,initialStock:100}]);await assert.rejects(h.load('lib/paystack/server.ts').initializePaystackCheckout(input([{productId:'p1',quantity:1}])),/only 0 units/);assert.equal(h.calls.length,1);
+ const h=harness([row('',null)],[{_id:'p1',name:'Plant',price:100,initialStock:100}]);await assert.rejects(h.load('lib/paystack/server.ts').initializePaystackCheckout(input([{productId:'p1',quantity:1}])),/^Error: Plant is out of stock\. Please update your bag or contact our sales team\.$/);assert.equal(h.calls.length,1);
 }));
 test('actual Neon checkout uses live variant balance despite stale zero catalogue stock',()=>withEnv(async()=>{
  const h=harness([row('green',4)],[{_id:'p1',name:'Plant',price:100,variants:[{_key:'green',stockQuantity:0}]}]);await assert.rejects(h.load('lib/paystack/server.ts').initializePaystackCheckout(input([{productId:'p1',variantId:'green',quantity:1}])),/STOCK_CHECK_PASSED/);assert.equal(h.calls.length,1);

@@ -4,15 +4,15 @@ import {relevantProducts,exactCatalogueIdentity,explicitPaperSizes,catalogueImag
 export function wantsHuman(text:string){
   const t=text.toLowerCase().replace(/[’‘]/g,"'");
   if(/\b(?:don't|dont|do not|no need to|not looking to)\b.{0,35}\b(?:talk|speak|chat|human|staff)\b/.test(t))return false;
-  return /\b(?:waulize|uliza|waambie)\s+(?:wenye duka|watu wa duka|staff|wahudumu)\b/i.test(t)||/\b(?:talk|speak|chat|connect|transfer)\b.{0,40}\b(?:human(?: being)?|real person|staff|sales (?:agent|person|team|rep)|customer care|someone|representative)\b/.test(t)||/\b(?:human being|real person|human agent|sales representative)\b.{0,25}\b(?:please|now|tomorrow)\b/.test(t)||/\b(?:nataka|naomba|ningependa|wacha)\b.{0,45}\b(?:mtu|mhudumu|binadamu)\b/.test(t)||/^(?:human being|real person|sales team|customer care|agent)(?: please)?[.!?]*$/.test(t);
+  return /\b(?:waulize|uliza|waambie)\s+(?:wenye duka|watu wa duka|staff|wahudumu)\b/i.test(t)||/\b(?:talk|speak|chat|connect|transfer|refer|handover|hand over)\b.{0,40}\b(?:agent|human(?: being)?|real person|staff|sales (?:agent|person|team|rep)|customer care|someone|representative)\b/.test(t)||/\b(?:human being|real person|human agent|sales representative)\b.{0,25}\b(?:please|now|tomorrow)\b/.test(t)||/\b(?:nataka|naomba|ningependa|wacha)\b.{0,45}\b(?:mtu|mhudumu|binadamu)\b/.test(t)||/^(?:human being|real person|sales team|customer care|agent)(?: please)?[.!?]*$/.test(t);
 }
 export const frustratedAutomation=(t:string)=>/\b(?:it seems|looks like|i think|i feel like)\b.{0,35}\b(?:talking|chatting|speaking)\s+(?:to|with)\s+(?:an?\s+)?(?:ai|bot|robot)\b/i.test(t);
 export const wholesaleEnquiry=(t:string)=>/\b(?:wholesalers?|wholesale|resale|resell|re-sale|bei ya jumla|bei za jumla|kuuza tena)\b/i.test(t)&&!/\b(?:not wholesale|no wholesale|don't want wholesale|dont want wholesale)\b/i.test(t);
 export const pointerOnly=(t:string)=>/^(?:this|that|these|those|this one|that one|hii|hizi|hiyo|hizo|nataka (?:hii|hizi|hiyo|hizo)|(?:hii|hizi|hiyo|hizo) ziko)(?: please| pia)?[.!?]*$/i.test(t.trim());
-export const NO_MATCH='I couldn’t find that item in our catalogue.';
-export const previousMiss=(t:string)=>t.startsWith(NO_MATCH)||t.startsWith('I couldn’t find a confirmed catalogue match.')||/^I couldn't find a matching item in our catalogue\./.test(t);
+export const NO_MATCH='I couldn’t find a confirmed catalogue match.';
+export const previousMiss=(t:string)=>t.startsWith(NO_MATCH)||t.startsWith('I couldn’t find that item in our catalogue.')||/^I couldn't find a matching item in our catalogue\./.test(t);
 export function cleanProductQuery(query:string){
-  return query.toLowerCase().replace(/\b(?:donate|donut|donuts|doughnut|doughnuts)\s+(?:vace|vaces|vase|vases)\b/g,'donut vase')
+  return query.toLowerCase().replace(/^(?:please\s+)?(?:i(?:'m| am) (?:searching|looking) for|i(?:'d| would) like to see|can (?:i|we) (?:get|see)|do you (?:stock|sell)|have you got|do you have anything like|do you have)\s+/i,'').replace(/\b(?:gift[- ]?wrapping paper|gift[- ]?wrap(?:ping)?|wrapping papers?|flower wrapping papers?|bouquet wrapping papers?)\b/g,'wrappers').replace(/\b(?:donate|donut|donuts|doughnut|doughnuts)\s+(?:vace|vaces|vase|vases)\b/g,'donut vase')
     .replace(/\b(?:trow|thow)\b/g,'throw').replace(/\bseramic\b/g,'ceramic').replace(/\bwooven\b/g,'woven').replace(/\bpampers\s+grass\b/g,'pampas grass').replace(/\blong cone vase\b/g,'long corn vase').replace(/\bvaces?\b/g,'vase').replace(/\bknotted\b/g,'knot')
     .replace(/\b(?:vioo|kioo)\b/g,'mirror').replace(/\b(?:mito|mto)\b/g,'pillow').replace(/\b(?:mapazia|pazia)\b/g,'curtains').replace(/\b(?:zulia|mazulia)\b/g,'rug').replace(/\b(?:vikapu|kikapu)\b/g,'basket').replace(/\b(?:mishumaa|mshumaa)\b/g,'candles').replace(/\b(?:maua ya bandia|maua bandia)\b/g,'artificial flowers').replace(/\b(?:mimea ya bandia|mimea bandia)\b/g,'artificial plants').replace(/\b(?:picha za ukutani|picha ya ukutani)\b/g,'wall art')
     .replace(/\b(?:ni how much|how much(?: is| are)?|bei (?:yake|gani|ngapi)|ni bei gani|price of)\b/g,' ')
@@ -73,6 +73,8 @@ export function reviewFollowup(text:string,reason:unknown){
 // Read-only browsing. Category alternatives are never treated as exact matches
 // or passed to the automatic order/quantity resolver.
 const browseTypes: [string,RegExp][]=[
+  ['photo mounting hooks',/\b(?:photo|picture|portrait) mounting hooks?\b/i],
+  ['wrappers',/\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i],['laminated',/\blaminat(?:ed|ion|ing)\b/i],
   ['pillows',/\b(?:pillows?|cushions?)\b/i],['vases',/\bvases?\b/i],
   ['decorative books',/\b(?:dummy|decorative|faux|fake|display|decor)\s+books?\b/i],
   ['mirrors',/\bmirrors?\b/i],['clocks',/\b(?:clocks?|wall watch(?:es)?)\b/i],
@@ -82,6 +84,8 @@ const browseTypes: [string,RegExp][]=[
   ['trays',/\btrays?\b/i],['statues',/\b(?:statues?|figurines?)\b/i],['books',/\bbooks?\b/i]
 ];
 export function browseCategory(query:string,products:SalesProduct[]=[]):string|null{
+  if(/\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i.test(query))return 'wrappers';
+  if(/\blaminat(?:ed|ion|ing)\b/i.test(query))return 'laminated';
   const types=browseTypes.filter(([,pattern])=>pattern.test(query)).map(([name])=>name);
   if(types.includes('decorative books')){const i=types.indexOf('books');if(i>=0)types.splice(i,1)};
   if(types.includes('planters')){for(const type of ['flowers','plants']){const i=types.indexOf(type);if(i>=0)types.splice(i,1);}}
@@ -113,6 +117,10 @@ function nearWord(a:string,b:string){
 }
 function validCategory(value:string){return value.length>0&&value.length<=60&&/^[\p{L}\p{N}][\p{L}\p{N} &'-]*$/u.test(value)&&!/^(?:uncategorised|uncategorized|all products|home decor|general|other|miscellaneous)$/i.test(value);}
 function categoryMatches(category:string,p:SalesProduct){
+  // Specific product families must match the title, not broad wall-decor metadata.
+  if(category==='photo mounting hooks')return /\b(?:photo|picture|portrait) mounting hooks?\b|\b(?:big|small) invisible hooks?\b/i.test(p.name);
+  if(category==='wrappers')return /\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i.test(p.name);
+  if(category==='laminated')return /\blaminat(?:ed|ion|ing)\b/i.test(p.name);
   const alias=browseTypes.find(([name])=>name===category)?.[1];
   const labels=[p.category,...(p.searchTags||[])].join(' ');
   if(alias)return alias.test(p.name)||alias.test(labels);
@@ -124,12 +132,14 @@ export function sameSize(query:string,p:SalesProduct){const name=[p.name,...(p.v
 // Independent queries let the vision model supply product types and synonyms.
 export function discoveryCandidates(queries:string[],products:SalesProduct[],limit=40,includeUnavailable=false){
   const ranked=new Map<string,{p:SalesProduct;score:number}>();
+  const primaryFamily=browseCategory(cleanProductQuery(queries[0]||''),products);
   for(const raw of queries.slice(0,8)){
     const query=cleanProductQuery(raw);if(!query||query.length>150)continue;
     const terms=discoveryWords(query),category=browseCategory(query,products);
     const exact=new Set(relevantProducts(query,products,products.length).map(p=>p.id));
     const identities=new Set(exactCatalogueIdentity(query,products).map(p=>p.id));
     for(const p of products){
+      if(primaryFamily&&browseTypes.some(([family])=>family===primaryFamily)&&!categoryMatches(primaryFamily,p))continue;
       if(!sameSize(queries[0]||query,p)||!sameSize(query,p)||!includeUnavailable&&!browseInStock(p)&&p.stockQuantity!==null)continue;
       const names=discoveryWords(p.name),meta=discoveryWords([p.category,p.description,...(p.searchTags||[]),...(p.variantOptions||[]).map(v=>v.label)].filter(Boolean).join(' '));
       const typed=category?categoryMatches(category,p):false;
@@ -150,7 +160,7 @@ export function browseCandidates(query:string,products:SalesProduct[]){
   const scoped=products.filter(p=>browseInStock(p)||(p.variants?!(p.variantOptions||[]).length||(p.variantOptions||[]).some(v=>v.stockQuantity===null):p.stockQuantity===null));
   const dimensions=(s:string)=>(s.toLowerCase().match(/\b\d+(?:\.\d+)?\s*(?:mm|cm|m|inch(?:es)?)\b/g)||[]).map(v=>v.replace(/\s/g,'').replace(/inches$/,'inch'));
   const requestedDimensions=dimensions(clean);
-  const exact=relevantProducts(clean,scoped,scoped.length).filter(p=>requestedDimensions.every(d=>dimensions([p.name,...(p.variantOptions||[]).map(v=>v.label)].join(' ')).includes(d)));
+  const exact=relevantProducts(clean,scoped,scoped.length).filter(p=>!category||!['wrappers','laminated','photo mounting hooks'].includes(category)||categoryMatches(category,p)).filter(p=>requestedDimensions.every(d=>dimensions([p.name,...(p.variantOptions||[]).map(v=>v.label)].join(' ')).includes(d)));
   if(!category||explicitPaperSizes(clean).length||requestedDimensions.length||catalogueSkuForBrowse(clean))return {category,categoryOnly:false,exact,items:exact};
   const pattern=browseTypes.find(([name])=>name===category)?.[1];
   const categoryOnly=pattern?!clean.replace(pattern,'').replace(/\b(?:the|a|an|some|all|other|more|please)\b/gi,'').trim():discoveryWords(clean).every(w=>discoveryWords(category).includes(w));
@@ -172,7 +182,7 @@ export function parseBrowseContext(raw:unknown):BrowseContext|null{
   return v;
 }
 export const moreProducts=(t:string)=>/^(?:(?:show|send|give) (?:me )?)?(?:other|more|next)(?: (?:ones|options|products|items|page|[\p{L}\p{N} &'-]{1,60}))?[.!?]*$/iu.test(t.trim());
-export const browseFollowup=(t:string)=>/^(?:yes )?(?:(?:are|is) (?:they|it|these|those) available|availability|available|what (?:colours?|colors?|designs?|styles?) (?:do you have|are available)|(?:share|show|send)(?: me)? (?:the )?(?:colours?|colors?|designs?|styles?)(?: you have)?|(?:colours?|colors?)|i (?:want|would like) to order|i am (?:inquiring|enquiring|inguireing) about (?:them|these|those)|ziko|ziko available)[.!?]*$/i.test(t.trim());
+export const browseFollowup=(t:string)=>/^(?:yes )?(?:(?:are|is) (?:they|it|these|those) available|availability|available|what (?:colours?|colors?|designs?|styles?) (?:do you have|are available)|(?:share|show|send)(?: me)? (?:the )?(?:colours?|colors?|designs?|styles?)(?: you have)?|(?:colours?|colors?)|i am (?:inquiring|enquiring|inguireing) about (?:them|these|those)|ziko|ziko available)[.!?]*$/i.test(t.trim());
 export const colourRequest=(t:string)=>/\b(?:colours?|colors?)\b/i.test(t);
 export function browseSearchText(t:string,products:SalesProduct[]=[]):string|null{
   if(t.length>150||/\b(?:pay|payment|mpesa|stk|cart|checkout|cancel|deliver|delivery|refund|remove|add|not|don't|dont|no|except|under|below|budget|wholesale|group|price of)\b/i.test(t)||/\b(?:and|na|or)\b|,/.test(t.replace(/,?\s*(?:to order|share the colours you have i order)\b/gi,' ').replace(/,\s*,/g,' ')))return null;
@@ -182,3 +192,26 @@ export function browseSearchText(t:string,products:SalesProduct[]=[]):string|nul
   return cleanProductQuery(t.replace(/^(?:i am (?:inquiring|enquiring|inguireing) about|i(?:'m| am) looking for|do you have|can i see|the)\s+/i,'').replace(/,?\s*(?:to order|share the colours you have i order)\b/gi,' ').replace(/\b(?:available|availability|are they|are available|please|share the colours you have|i order)\b/gi,' ').replace(/\s+/g,' ').trim()).slice(0,150);
 }
 export const browseWebsite='You can also browse https://www.decorbykasiwa.co.ke/shop. Send me the product name or a screenshot if you spot what you like.';
+
+// DBK183L: only customer text, never model-generated actions.
+export const sharedProductLink=(t:string)=>/https?:\/\/|\b(?:www\.|vt\.tiktok\.com\/|vm\.tiktok\.com\/|instagram\.com\/|tiktok\.com\/)/i.test(t);
+export const linkAvailabilityFollowup=(t:string)=>/^(?:are|is) (?:this|these|that|those|it|they|the items?) available[.!?]*$/i.test(t.trim());
+export const productOptionsRequest=(t:string)=>/\b(?:what (?:are|is) (?:the |its |your )?(?:options?|variants?|colou?rs?|designs?|styles?)|(?:which|what) (?:colou?rs?|designs?|styles?|options?|variants?) (?:do you have|are available)|(?:show|send|share)(?: me)? (?:the )?(?:options?|variants?|colou?rs?|designs?|styles?)|(?:available|other) (?:options?|variants?|colou?rs?|designs?)|rangi gani)\b/i.test(t)||/^(?:options?|variants?|colou?rs?|designs?)[.!?]*$/i.test(t.trim());
+export const productSizeRequest=(t:string)=>/^(?:size|sizes|dimensions?|measurements?|height|width|length)[.!?]*$/i.test(t.trim())||/\b(?:inatoshana aje|inatoshana vipi|zinatoshana aje|ni size gani|size yake|ukubwa gani|ina ukubwa gani|iko size gani|how (?:big|large|tall|wide|long) (?:is|are)|what (?:is|are) (?:the |its )?(?:size|dimensions?|measurements?|height|width|length)|what sizes? (?:do you have|is available|are available)|(?:size|dimensions?|measurements?) (?:of|for) (?:this|that|it|the))\b/i.test(t);
+export const productCustomizationRequest=(t:string)=>/\b(?:customi[sz](?:e|ed|ation|able)|personali[sz](?:e|ed|ation|able)|custom (?:design|print|size)|my own (?:design|photo|picture))\b/i.test(t);
+export const explicitProductChoice=(t:string)=>/^(?:i (?:choose|select|want|will take) (?:this|that)(?: one| product)?|this is the product|that is the product|yes i (?:want|would like) to order(?: (?:it|this|that|them))?|yes i would(?: like to(?: order)?)?|i (?:want|would like) to order(?: (?:it|this|that|them))?)[.!?]*$/i.test(t.trim());
+
+// Staff publish reusable search corrections in Kasiwa Knowledge > Products.
+// Exact phrase only, no regex, no prices or commands, no customer data.
+export function approvedSearchAlias(query:string,knowledge:string,products:SalesProduct[]):string|null{
+  const clean=cleanProductQuery(query);
+  if(!clean||clean.length>120||/\b(?:pay|payment|cart|checkout|cancel|deliver|refund|order|add|remove|pin|otp)\b/i.test(clean))return null;
+  const targets=new Set<string>();
+  for(const line of knowledge.split(/\r?\n/).slice(0,200)){
+    const m=/^\s*(?:[-*]\s*)?Search alias:\s*([^=>]{1,120})\s*=>\s*([^=>]{1,120})\s*$/i.exec(line);
+    if(!m||cleanProductQuery(m[1])!==clean)continue;
+    const target=cleanProductQuery(m[2]);
+    if(target&&target!==clean&&/^[\p{L}\p{N} .,'-]+$/u.test(target)&&relevantProducts(target,products,products.length).some(p=>sameSize(clean,p)))targets.add(target);
+  }
+  return targets.size===1?[...targets][0]:null;
+}

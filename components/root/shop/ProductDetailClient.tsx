@@ -48,6 +48,7 @@ export default function ProductDetailClient({
   const wishlisted = isWishlisted(product.id);
   const selectedVariant = variants.find((variant) => variant.id === selectedVariantId);
   const soldOut = isProductSoldOut(product) || selectedVariant?.stockQuantity === 0;
+  const availabilityLabel = soldOut ? "Out of stock" : "In stock";
   const productMaximumQuantity = getMaximumPurchasableQuantity(product);
   const maximumQuantity =
     typeof selectedVariant?.stockQuantity === "number"
@@ -316,6 +317,11 @@ export default function ProductDetailClient({
                 )}
               </div>
 
+              <div className="mt-3 inline-flex items-center gap-2 text-xs font-medium" data-testid="mobile-product-availability">
+                <span className={`size-2 rounded-full ${soldOut ? "bg-[var(--muted)]" : "bg-[var(--forest)]"}`} />
+                {availabilityLabel}
+              </div>
+
               <div className="mt-5 flex flex-wrap items-center gap-2" aria-label={`${rating.toFixed(1)} out of 5 stars`}>
                 <ProductRatingStars rating={rating} size={20} />
                 <span className="text-sm font-semibold">{rating.toFixed(1)}</span>
@@ -389,9 +395,6 @@ export default function ProductDetailClient({
 
               </div>
 
-              {maximumQuantity !== null && maximumQuantity <= 5 && !soldOut && (
-                <p className="mt-2 text-xs text-[var(--muted)]">Only {maximumQuantity} left in stock.</p>
-              )}
 
               <button
                 type="button"
@@ -561,13 +564,10 @@ export default function ProductDetailClient({
                   )}
                 </div>
                 <div className="text-right">
-                  <span className="inline-flex items-center gap-2 text-[10px] uppercase tracking-[0.08em]">
+                  <span className="inline-flex items-center gap-2 text-[10px] uppercase tracking-[0.08em]" data-testid="desktop-product-availability">
                     <span className={`size-2 rounded-full ${soldOut ? "bg-[var(--muted)]" : "bg-[var(--forest)]"}`} />
-                    {product.stock}
+                    {availabilityLabel}
                   </span>
-                  {product.sku && (
-                    <p className="mt-1 text-[9px] uppercase tracking-[0.08em] text-[var(--muted)]">SKU {product.sku}</p>
-                  )}
                 </div>
               </div>
 
@@ -681,9 +681,6 @@ export default function ProductDetailClient({
                     )}
                   </button>
                 </div>
-                {maximumQuantity !== null && maximumQuantity <= 5 && !soldOut && (
-                  <p className="mt-2 text-[11px] text-[var(--muted)]">Only {maximumQuantity} left in stock.</p>
-                )}
               </div>
 
               {/* ACTION BUTTONS */}

@@ -147,9 +147,6 @@ export default function CartPage() {
                               </span>
                             </p>
                           )}
-                          {maximumQuantity !== null && maximumQuantity <= 5 && (
-                            <p className="mt-2 text-[11px] text-[var(--muted)]">Only {maximumQuantity} available.</p>
-                          )}
                         </div>
                         <p className="whitespace-nowrap text-base sm:text-lg font-semibold">
                           {formatMoney(getQuantityLineTotal(product, line.quantity, product.variants?.find((variant) => variant.id === line.variantId)?.price))}

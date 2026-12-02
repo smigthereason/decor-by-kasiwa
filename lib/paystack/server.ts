@@ -387,10 +387,9 @@ async function buildAuthoritativeOrderLines(cart: CheckoutCartLine[], mainStoreI
       product.initialStock < line.quantity
     ) {
       throw new Error(
-        `${product.name || "A product"} only has ${Math.max(
-          product.initialStock,
-          0,
-        )} unit(s) available.`,
+        product.initialStock <= 0
+          ? `${product.name || "A product"} is out of stock. Please update your bag.`
+          : `${product.name || "A product"} is not available in the requested quantity. Please reduce the quantity.`,
       );
     }
 
@@ -421,7 +420,7 @@ async function buildAuthoritativeOrderLines(cart: CheckoutCartLine[], mainStoreI
 
       if (availableVariantStock < line.quantity) {
         throw new Error(
-          `${product.name || "A product"} (${variantName}) only has ${Math.max(availableVariantStock, 0)} unit(s) available.`,
+          `${product.name || "A product"} (${variantName}) is not available in the requested quantity. Please reduce the quantity.`,
         );
       }
     }
