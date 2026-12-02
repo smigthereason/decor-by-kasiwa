@@ -30,3 +30,10 @@ export function glueSearchPage(text:string):number|null{
   const t=norm(text).replace(/^(?:i(?:'m| am) looking for|i(?:'d| would) like to see|are there|search(?: for)?|find|show(?: me)?|do you have|i want|i need|all|list|what about|what other|what of|mnazo) /,'').replace(/^(?:(?:all|available|any|other|more|different) )+/, '').replace(/\bgluesticks?\b/g,'glue sticks');
   const m=/^glue sticks?(?: (?:available|please|do you have))?(?: page ([1-9]\d?))?$/.exec(t);return m?Number(m[1]||1):null;
 }
+
+/** Resolve a whole numeric removal list against one cart snapshot. */
+export function cartRemovalPositions(target:string):number[]|null{
+  const t=norm(target);
+  if(!/^(?:items? |numbers? |options? )?\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|na)\s+|\s*&\s*)(?:items? |numbers? |options? )?\d{1,2})+$/.test(t))return null;
+  return [...new Set((t.match(/\d{1,2}/g)||[]).map(Number))];
+}

@@ -14,7 +14,7 @@ export async function notifyVerifiedPayment(reference:string){
   if(orders.length!==1)return;
   const wa=String(orders[0].wa_id),amount=Number(orders[0].amount_kes);
   if(!/^254(?:7|1)\d{8}$/.test(wa)||!Number.isSafeInteger(amount)||amount<1)return;
-  const message=`Thank you! We've received and verified your M-PESA payment of KES ${amount.toLocaleString('en-KE')} for order ${reference}. ${orders[0].fulfillment_mode==='delivery'?'We’ll prepare your order for delivery to '+String(orders[0].delivery_location)+', '+String(orders[0].delivery_county)+' County.':'Our team will confirm when your order is ready for collection.'} Please don't pay again.`;
+  const message=`Thank you! We've received and verified your M-PESA payment of KES ${amount.toLocaleString('en-KE')} for order ${reference}. ${orders[0].fulfillment_mode==='delivery'?'We’ll prepare your order for delivery to '+String(orders[0].delivery_location)+', '+String(orders[0].delivery_county)+' County.':'Our team will confirm when your order is ready for collection.'} Please don't pay again.\n\nWould you like to continue shopping?`;
   const claimed=await sql`WITH locked AS (
     UPDATE public.dbk36_wa_conversations c SET reply_lock=${key},reply_locked_at=now()
     WHERE c.wa_id=${wa} AND c.reply_lock IS NULL

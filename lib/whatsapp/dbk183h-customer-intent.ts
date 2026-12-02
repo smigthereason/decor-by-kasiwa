@@ -1,6 +1,6 @@
 /** Explicit navigation aliases. Never translate a message into STK consent. */
 export const CART_MENU='Would you like to place your order?\n\n1. Place my order — confirm your items and delivery or collection.\n2. Show my cart — review your items and total.\n3. Remove an item — choose the item to remove.\n4. Add more / continue shopping — find another product.\n5. Checkout — proceed to payment setup.\n\nReply with a menu number (1–5) or the option name. To remove a specific item, say “remove item 1”.';
-export const REMOVE_MENU='Which cart item would you like to remove? Reply “remove item 1” (replace 1 with its cart number).';
+export const REMOVE_MENU='Which cart item would you like to remove? Reply “remove item 1” (replace 1 with its cart number), or “remove items 1 and 2”.';
 export function customerAlias(raw:string):string{
   const t=raw.trim().toLowerCase().replace(/[.!]+$/,'').replace(/\s+/g,' ');
   // Whole-message aliases only. Questions about navigation are harmless; never
@@ -25,6 +25,12 @@ export function customerAlias(raw:string):string{
   return remove?'remove item '+remove[1]:raw;
 }
 export function cartMenuSelection(text:string,last:string):string|null{
+  // A bare number after a removal prompt is a cart line, not a catalogue
+  // selection or checkout menu action. Never apply this to unrelated replies.
+  if(last.startsWith(REMOVE_MENU)||last.startsWith('I couldn’t identify one cart item.')||last.startsWith('Please choose valid cart item numbers.')){
+    const selection=text.trim().replace(/[.!]+$/,'');
+    if(/^\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|na)\s+|\s*&\s*)\d{1,2})*$/.test(selection))return 'remove item '+selection;
+  }
   if(!last.endsWith(CART_MENU)&&!last.includes(CART_MENU+'\n'))return null;
   if(/^add to cart[.!]?$/i.test(text.trim()))return 'continue shopping';
   const m=/^(?:menu\s+|option\s+)?([1-5])[.!]?$/.exec(text.trim().toLowerCase());

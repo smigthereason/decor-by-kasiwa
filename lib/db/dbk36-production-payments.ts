@@ -139,11 +139,17 @@ export async function productionCustomerOrder(waId:string){
     WHERE wa_id=${waId} AND checkout_abandoned_at IS NULL ORDER BY CASE WHEN status IN ('starting','prompt_sent','review_required') THEN 0 ELSE 1 END,created_at DESC LIMIT 1`;
   return rows[0]||null;
 }
-export async function confirmProductionPickup(waId:string){
+export async function confirmProductionPickup(waId:string,reference:string){
+  if(!/^254[17]\d{8}$/.test(waId)||!PROD_REF.test(reference))throw new Error('PICKUP_QUOTE_INVALID');
   const sql=db();
-  const updated=await sql`UPDATE public.dbk36_wa_prod_payment_orders
-    SET pickup_confirmed_at=now(),payer_phone=NULL,updated_at=now() WHERE wa_id=${waId}
-    AND status='quoted' AND fulfillment_mode='pickup' AND expires_at>now() RETURNING reference,amount_kes,payer_phone,fulfillment_mode`;
+  const updated=await sql`UPDATE public.dbk36_wa_prod_payment_orders o
+    SET pickup_confirmed_at=now(),payer_phone=NULL,updated_at=now() WHERE o.wa_id=${waId} AND o.reference=${reference}
+    AND o.status='quoted' AND o.fulfillment_mode='pickup' AND o.expires_at>now()
+    AND o.checkout_abandoned_at IS NULL
+    AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders active WHERE active.wa_id=o.wa_id AND active.checkout_abandoned_at IS NULL AND active.status IN ('starting','prompt_sent','review_required'))
+    AND (SELECT coalesce(jsonb_agg(jsonb_build_array(c.product_id,c.variant_id,c.quantity) ORDER BY c.product_id,c.variant_id),'[]'::jsonb) FROM public.dbk36_wa_cart_items c WHERE c.wa_id=o.wa_id)
+      =(SELECT jsonb_agg(jsonb_build_array(x->>'productId',x->>'variantId',(x->>'quantity')::integer) ORDER BY x->>'productId',x->>'variantId') FROM jsonb_array_elements(o.cart_snapshot) x)
+    RETURNING o.reference,o.amount_kes,o.payer_phone,o.fulfillment_mode`;
   return updated[0]||null;
 }
 export async function suspendProductionPickup(waId:string,reference:string){

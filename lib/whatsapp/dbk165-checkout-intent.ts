@@ -8,7 +8,7 @@ export function checkoutIntent(text:string,waId:string):'CHECKOUT'|'PICKUP'|'PAY
   const stripped=t.replace(/(?:\+?254|0)[17](?:[ -]?\d){8}\b/g,'').replace(/\s+/g,' ').trim();
   if(numbers.length&&/^(?:\+?254|0)[17](?:[ -]?\d){8}$/.test(t))return normalized.every(n=>n===waId)?'PAY_PHONE':'PAY_OTHER_PHONE';
   if(/^(?:please )?(?:place|confirm|complete|submit|finali[sz]e) (?:my |the |this )?order(?: please| now)?$/.test(t)||/^(?:i (?:want|would like|need) to|i'd like to|let's) (?:place (?:my |the |this )?order|checkout|check out)(?: please| now)?$/.test(t)||/^(?:checkout|check out|proceed to payment)(?: please| now)$/.test(t))return 'CHECKOUT';
-  if(/^(?:(?:i (?:will|want to|would like to)|will|i'll|i'd like to) )?(?:collect|pick up|pickup|collection)(?: it| from (?:the |your )?store)?(?: please)?$/.test(t))return 'PICKUP';
+  if(!text.includes('?')&&/^(?:please )?(?:(?:i (?:will|want to|would like to|prefer to|would prefer to|choose to|plan to)|will|i'll|i'd like to|i'd prefer to) )?(?:collect|pick up|pickup|collection|store collection|self collection)(?: (?:it|my order|the order|my items))?(?: (?:from|at) (?:the |your )?(?:store|shop))?(?: please)?$/.test(t))return 'PICKUP';
   // Questions, negation and arbitrary text must never count as an instruction to charge.
   if(/[?]/.test(text)||/\b(?:not|don't|dont|never|cancel|stop|if|how|why|can you|could you|what)\b/.test(t))return null;
   const request=/^(?:(?:yes|okay|ok|please) )*(?:send(?: me)? (?:the |an? )?|request (?:the |an? )?|tuma )?(?:mpesa(?: payment)? (?:prompt(?:\s*\/\s*stk push)?|push|request)|stk (?:push|prompt|request))(?: (?:now|please))*(?: (?:to|on) my (?:whatsapp |phone |mpesa )?number)?(?: (?:now|please))*$/.test(stripped)||/^(?:i (?:want|would like) to pay|i'd like to pay|pay now|pay via mpesa|pay with mpesa)(?: for (?:my|the|this) order)?(?: please)?$/.test(stripped);
@@ -39,7 +39,11 @@ export function deliveryLocation(text:string,awaiting:boolean):string|null{
   const t=text.trim().replace(/\bdelivary\b/gi,'delivery').replace(/[.!?]+$/,'').replace(/,?\s+please$/i,'').trim();
   const m=/^(?:(?:do|can|could|will) you |how much is |what is the cost of |please |i (?:want|would like|need|prefer|choose) |i'd like )?(?:deliver(?:y)?|ship(?:ping)?)(?: (?:it|my order))? (?:to|in|at) (.+)$/i.exec(t);
   const referenced=/^(?:i (?:want|need|would like)|nataka) (?:these|those|this|them|hizi|hizo)(?: kindly| please)? (?:delivered|delivery) (?:to|in|at) (.+)$/i.exec(t);
-  const located=m?.[1]||referenced?.[1]|| (awaiting?t.replace(/^(?:i(?:'m| am) (?:in|at)|to|in|at|my location is)\s+/i,''):'');
+  const requested=/^(?:i (?:would like|want|need|prefer) to|i'd like to|please) (?:have (?:it|my order|the order) delivered|deliver (?:it|my order|the order)|arrange delivery) (?:to|in|at) (.+)$/i.exec(t);
+  // Short explicit destination requests (e.g. "Delivery Kabete") must enter
+  // deterministic checkout rather than the generic model's product navigation.
+  const short=/^(?:delivery|delivary)\s+([\p{L}][\p{L}\s.'’,-]*)$/iu.exec(t);
+  const located=m?.[1]||referenced?.[1]||requested?.[1]||short?.[1]|| (awaiting?t.replace(/^(?:i(?:'m| am) (?:in|at)|to|in|at|my location is)\s+/i,''):'');
   if(!located||located.length>70||!/^[\p{L}][\p{L}\s.'’,-]*$/u.test(located)||/\b(?:pay|payment|mpesa|cart|order|yes|no|cancel|staff|hello|thanks|pickup|collect|please|delivery|want|buy|price|search|show|find|products|items|add|remove|clear|checkout|return|refund|open|hours)\b/i.test(located))return null;
   return located.trim();
 }
