@@ -135,9 +135,14 @@ export function dbk125CorrectionsEnabled() {
   return dbk69InventoryEnabled() && process.env.DBK125_NEON_CORRECTIONS_ENABLED === 'YES';
 }
 
+// Enable only after reviewing the deployed SQL role guard and passing isolated ledger tests.
+export function dbk188fManagerVoidEnabled() {
+  return dbk125CorrectionsEnabled() && process.env.DBK188F_MANAGER_VOID_ENABLED === 'YES';
+}
+
 export async function dbk125CorrectMovement(input: {
   operationId:string;correctionId:string;expectedQuantity:number;
-  quantity:number;reason:string;actorId:string;actorName:string;role:'ADMIN'|'STORE';
+  quantity:number;reason:string;actorId:string;actorName:string;role:'ADMIN'|'STORE'|'MANAGER';assignedStoreId?:string;
 }) {
   if (!dbk125CorrectionsEnabled() || process.env.DBK69_INVENTORY_ADMIN !== 'enabled') {
     throw new Error('DBK125_WRITE_GATE_OFF');
@@ -148,10 +153,23 @@ export async function dbk125CorrectMovement(input: {
       !Number.isSafeInteger(input.quantity) || input.quantity<0 || input.quantity>1000000000 ||
       input.expectedQuantity===input.quantity ||
       input.reason.trim().length<5 || input.reason.trim().length>500 ||
-      !input.actorId || !input.actorName || !['ADMIN','STORE'].includes(input.role)) {
+      !input.actorId || !input.actorName || !['ADMIN','STORE','MANAGER'].includes(input.role)) {
     throw new Error('DBK125_INVALID_CORRECTION');
   }
   requirePinnedInventoryDatabase();
+  if (input.role === 'MANAGER') {
+    if (!dbk188fManagerVoidEnabled()) throw new Error('DBK188F_MANAGER_VOID_DISABLED');
+    if (input.quantity !== 0 || !input.assignedStoreId) throw new Error('DBK188F_MANAGER_VOID_SCOPE');
+    // Original movements are immutable; branch ownership is checked against stored payload, never client input.
+    const scope = await getNeonSql()`SELECT EXISTS (
+      SELECT 1 FROM public.dbk69_inventory_movements
+      WHERE operation_id=${input.operationId} AND quantity>0 AND (
+        (movement_type IN ('PURCHASE','RECEIVE') AND request_payload->>'destinationStoreId'=${input.assignedStoreId}) OR
+        (movement_type='TRANSFER' AND request_payload->>'sourceStoreId'=${input.assignedStoreId})
+      )
+    ) AS permitted`;
+    if (scope[0]?.permitted !== true) throw new Error('DBK188F_MANAGER_VOID_SCOPE');
+  }
   const rows=await getNeonSql()`SELECT public.dbk125_correct_inventory(
     ${input.correctionId},${input.operationId},${input.expectedQuantity}::bigint,
     ${input.quantity}::bigint,${input.reason.trim()},${input.actorId},${input.actorName},${input.role}

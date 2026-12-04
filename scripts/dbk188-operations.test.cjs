@@ -36,9 +36,9 @@ test('Store Manager cannot read reports directly; inventory review exposes count
   const h=authFixture('STORE');assert.equal((await h.report()).status,403);assert.equal(h.state().called,0);
   const r=await h.review();assert.equal(r.status,200);assert.deepEqual(await r.json(),{stockReview:2});assert.equal(h.state().scope.storeId,'other');
 });
-test('Admin and assigned Manager retain reports; branch scoping and Sales Staff denial are enforced',async()=>{
+test('Admin alone retains reports; branch scoping for stock review remains',async()=>{
   const admin=authFixture('ADMIN');assert.equal((await admin.report()).status,200);assert.equal(admin.state().scope.storeId,'other');
-  const manager=authFixture('MANAGER');assert.equal((await manager.report()).status,200);assert.equal(manager.state().scope.storeId,'main');assert.equal((await manager.review()).status,200);assert.equal(manager.state().scope.storeId,'main');
+  const manager=authFixture('MANAGER');assert.equal((await manager.report()).status,403);assert.equal(manager.state().called,0);assert.equal((await manager.review()).status,200);assert.equal(manager.state().scope.storeId,'main');
   for(const h of [authFixture('MANAGER',''),authFixture('STORE_STAFF')]) {assert.equal((await h.report()).status,403);assert.equal((await h.review()).status,403);assert.equal(h.state().called,0);}
 });
 test('screenshot reproduction: four variants have 20 incoming, zero on hand; block transfer, permit receiving, then transfer',()=>{
@@ -52,8 +52,8 @@ test('screenshot reproduction: four variants have 20 incoming, zero on hand; blo
 });
 test('UI checks all selected variants, retains retry IDs, prevents report fetch and binds assigned store on create',()=>{
   const ui=read('components/backoffice/InventoryManagementPage.tsx');assert.match(ui,/dbk188BatchBalanceIssue\(action, selectedProductRaw.variants \|\| \[\], batchEntries/);assert.match(ui,/if \(movementBlocker && !batchPending\)/);assert.match(ui,/batchPending \|\| \{body/);
-  const report=read('components/backoffice/PosOperationsPage.tsx');assert.match(report,/const canViewReports = role === "ADMIN" \|\| role === "MANAGER";/);assert.match(report,/target === "reports" && !canViewReports/);
-  const create=read('components/backoffice/ProductCreatePage.tsx');assert.match(create,/if \(assignedStoreId\) form.set\("storeLocationId", assignedStoreId\)/);const page=read('app/store/(sales)/products/new/page.tsx');assert.match(page,/role !== "MANAGER"/);assert.match(page,/assignedStoreId=\{customer.assignedStore._id\}/);
+  const report=read('components/backoffice/PosOperationsPage.tsx');assert.match(report,/const canViewReports = role === "ADMIN";/);assert.match(report,/target === "reports" && !canViewReports/);
+  const create=read('components/backoffice/ProductCreatePage.tsx');assert.match(create,/if \(assignedStoreId\) form.set\("storeLocationId", assignedStoreId\)/);const page=read('app/store/(sales)/products/new/page.tsx');assert.match(page,/role !== "MANAGER"/);assert.match(page,/role === "STORE"/);assert.match(page,/assignedStoreId=\{customer.assignedStore._id\}/);
 });
 test('history route returns no partial ledger and logs the actual failing source',async()=>{
   const deps={'next/server':{NextResponse:{json:(x,o)=>Response.json(x,o)}},'@/lib/auth/api-authorization':{getApiStaff:async()=>({ok:true,role:'ADMIN'})},'@/lib/pos/operations':{listSalesHistory:async()=>[],listSalesCashiers:async()=>[]},'@/lib/db/dbk61-pos-compat':{},'@/lib/db/dbk62-pos-cutover':{dbk62ReadEnabled:()=>true,dbk62ReadHistory:async()=>[]},'@/lib/db/dbk68-daraja-neon':{dbk68ReadEnabled:()=>false},'@/lib/db/dbk161-whatsapp-sales':{readWhatsAppSales:async()=>[],assertWhatsAppDisjoint:()=>{}},'@/lib/db/dbk64-sales-history':{dbk64ReadPaidSalesHistory:async()=>{throw Error('DBK188 online paid history exceeds 10000 rows; use a narrower range.');}}};

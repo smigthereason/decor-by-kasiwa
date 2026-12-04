@@ -6,9 +6,8 @@ import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import { ArrowLeft, Boxes, Check, ImagePlus, MapPin, Pencil, Trash2, X } from "lucide-react";
 
+import CatalogueDeletionDialog from "@/components/backoffice/CatalogueDeletionDialog";
 import LiveDataState from "@/components/backoffice/LiveDataState";
-import ProductCreatePage from "@/components/backoffice/ProductCreatePage";
-import ProductImageManager from "@/components/backoffice/ProductImageManager";
 import StatusPill from "@/components/backoffice/StatusPill";
 import { useLiveOperations } from "@/lib/operations/client";
 import type { InventoryItem } from "@/lib/operations/types";
@@ -25,7 +24,10 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
   const product = data?.products.find((item) => item.id === productId);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [archiveConfirm, setArchiveConfirm] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [archivedProductId, setArchivedProductId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [draft, setDraft] = useState<InventoryItem | null>(null);
   const [heroImageFile, setHeroImageFile] = useState<File | null>(null);
@@ -46,10 +48,6 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
     return () => URL.revokeObjectURL(previewUrl);
   }, [heroImageFile]);
 
-  if (mode === "store" && session?.user?.role === "MANAGER") {
-    return <ProductCreatePage productId={productId} mode="manager" />;
-  }
-
   if (!data) {
     return <div className="p-4 sm:p-6 lg:p-8"><LiveDataState loading={loading} error={error} onRetry={refresh} /></div>;
   }
@@ -69,6 +67,8 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
   }
 
   const liveProductId = product.id;
+  const isArchived = product.archived === true || archivedProductId === liveProductId;
+  const canArchive = mode === "admin" || session?.user?.role === "STORE" || session?.user?.role === "MANAGER";
   const displayedImage = heroPreviewUrl || product.image;
 
   function cancelEdit() {
@@ -79,8 +79,8 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
   }
 
   async function archiveProduct() {
-    if (mode !== "admin" || archiving) return;
-    if (!window.confirm(`Delete ${product?.name || "this product"} from the active catalogue? This archives the product from website and POS sales; it does not permanently delete stock, orders or history. To end a promotional discount instead, cancel and turn off On sale in Edit all details. You can restore sales channels later.`)) return;
+    if (!canArchive || archiving || isArchived) return;
+    setArchiveConfirm(false);
 
     setArchiving(true);
     setMessage(null);
@@ -89,12 +89,13 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
         method: "POST",
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(typeof result?.message === "string" ? result.message : "Unable to delete (archive) the product.");
+      if (!response.ok || result?.archived !== true) throw new Error(typeof result?.message === "string" ? result.message : `Archive was not confirmed (HTTP ${response.status}). Reload the product to verify its status before retrying.`);
+      setArchivedProductId(liveProductId);
       await refresh();
-      setMessage("Product deleted from active sales (archived). Existing inventory and order history were preserved.");
+      setMessage("Product archived. Existing inventory and order history were preserved.");
       router.refresh();
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Unable to delete (archive) the product.");
+      setMessage(cause instanceof Error ? cause.message : "Unable to archive the product.");
     } finally {
       setArchiving(false);
     }
@@ -183,6 +184,8 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
 
   return (
     <div className="min-h-full bg-[var(--paper-2)]">
+      {deleting && <CatalogueDeletionDialog productId={liveProductId} scope="*" onClose={()=>setDeleting(false)} onDeleted={()=>{setDeleting(false);router.push(`${basePath}?deleted=1`);router.refresh();}}/>}
+      {archiveConfirm && <div role="dialog" aria-modal="true" aria-label="Archive product" className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4"><div className="w-full max-w-md rounded-xl bg-[var(--paper)] p-6"><h2 className="text-lg font-semibold">Archive {product.name}?</h2><p className="mt-3 text-sm">Remove from all sales channels, retaining stock and variants. You can restore this product later.</p><div className="mt-6 flex justify-end gap-3"><button type="button" onClick={()=>setArchiveConfirm(false)} className="rounded-full border hairline px-4 py-2">Cancel</button><button type="button" onClick={()=>void archiveProduct()} className="rounded-full bg-[var(--brand-green)] px-4 py-2 text-white">Archive</button></div></div></div>}
       <div className="border-b hairline bg-[var(--paper)] px-4 py-6 sm:px-6 lg:px-10">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -196,23 +199,13 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
           <div className="flex flex-wrap gap-2">
             {!editing ? (
               <>
-                {mode === "admin" ? (
-                  <Link href={`/admin/products/${encodeURIComponent(liveProductId)}/edit`} className="inline-flex items-center gap-2 rounded-full border hairline px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition hover:border-[var(--brand-green)]">
-                    <Pencil size={14} /> Edit all details
-                  </Link>
-                ) : (
-                  <button type="button" onClick={() => { setMessage(null); setEditing(true); }} className="inline-flex items-center gap-2 rounded-full border hairline px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition hover:border-[var(--brand-green)]">
-                    <Pencil size={14} /> Edit product
-                  </button>
-                )}
-                {mode === "store" && session?.user?.role === "STORE" && (
-                  <Link href={`/store/products/${encodeURIComponent(liveProductId)}/edit`} className="inline-flex items-center gap-2 rounded-full border hairline px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] hover:border-[var(--brand-green)]">
-                    <Pencil size={14}/> Edit variants
-                  </Link>
-                )}
-                {mode === "admin" && (
-                  <button type="button" disabled={archiving} onClick={() => void archiveProduct()} className="inline-flex items-center gap-2 rounded-full border border-red-200 px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-red-700 transition hover:bg-red-50 disabled:opacity-50">
-                    <Trash2 size={14} /> {archiving ? "Deleting…" : "Delete"}
+                <Link href={`${basePath}/${encodeURIComponent(liveProductId)}/edit`} className="inline-flex items-center gap-2 rounded-full border hairline px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] transition hover:border-[var(--brand-green)]">
+                  <Pencil size={14} /> Edit all details
+                </Link>
+                {canArchive && <button type="button" disabled={archiving} onClick={()=>setDeleting(true)} className="inline-flex items-center gap-2 rounded-full border border-red-200 px-4 py-2.5 text-xs font-semibold text-red-700"><Trash2 size={14}/> Delete product</button>}
+                {canArchive && !isArchived && (
+                  <button type="button" disabled={archiving} onClick={() => setArchiveConfirm(true)} className="inline-flex items-center gap-2 rounded-full border border-red-200 px-4 py-2.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-red-700 transition hover:bg-red-50 disabled:opacity-50">
+                    <Trash2 size={14} /> {archiving ? "Archiving…" : "Archive"}
                   </button>
                 )}
               </>
@@ -228,10 +221,10 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
             )}
           </div>
         </div>
-        {message && <p className="mt-4 text-xs text-[var(--muted)]">{message}</p>}
+        {isArchived && <p className="mt-4 text-xs font-semibold text-[var(--muted)]">Archived — removed from active sales. Edit all details to restore sales channels.</p>}
+        {message && <p role="status" className="mt-4 text-xs text-[var(--muted)]">{message}</p>}
       </div>
 
-      {mode === "store" && session?.user?.role === "STORE" && <ProductImageManager productId={liveProductId} onRemoved={() => void refresh()} />}
       <div className="grid grid-cols-1 gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.5fr)] lg:p-8">
         <div className="space-y-4">
           <div className="rounded-xl border hairline bg-[var(--paper)] p-5 sm:p-6">
@@ -363,7 +356,7 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
                     <label className="flex items-center gap-2"><input type="checkbox" checked={draft.posEnabled !== false} onChange={(e) => setDraft({ ...draft, posEnabled: e.target.checked })} /> POS</label>
                   </div>
                 ) : (
-                  <p className="mt-2 text-sm font-semibold">{[product.ecommerceEnabled !== false ? "E-commerce" : null, product.posEnabled !== false ? "POS" : null].filter(Boolean).join(" + ")}</p>
+                  <p className="mt-2 text-sm font-semibold">{isArchived ? "Disabled (archived)" : [product.ecommerceEnabled !== false ? "E-commerce" : null, product.posEnabled !== false ? "POS" : null].filter(Boolean).join(" + ") || "Disabled"}</p>
                 )}
               </div>
               <div>
@@ -375,7 +368,7 @@ export default function ProductDetailPage({ mode }: { mode: Mode }) {
                   </div>
                 ) : (
                   <div className="mt-2 flex flex-wrap gap-2">
-                    <span className="text-lg font-semibold">{product.available === false ? "Hidden" : "Available"}</span>
+                    <span className="text-lg font-semibold">{isArchived || product.available === false ? "Hidden" : "Available"}</span>
                     {product.bestSeller && <span className="self-center rounded-full bg-[var(--brand-green)] px-2.5 py-1 text-[9px] font-semibold uppercase !text-soft-cream">Best seller</span>}
                   </div>
                 )}

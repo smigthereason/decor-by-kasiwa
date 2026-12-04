@@ -153,7 +153,7 @@ const productProjection = `{
   shortDescription,
   description,
   colours,
-  variants[]{
+  variants[retired != true]{
     _key,
     title,
     colour,
@@ -1303,7 +1303,7 @@ export async function getStoreProducts(channel: "ecommerce" | "pos" = "ecommerce
       SanityProductRecord[]
     >(
       `*[
-        _type == "product" &&
+        _type == "product" && dbk189Deleted != true &&
         defined(slug.current) &&
         defined(price) &&
         price > 0 &&
@@ -1366,7 +1366,7 @@ export async function getStoreProductBySlug(
   }
 
   const query = `*[
-    _type == "product" &&
+    _type == "product" && dbk189Deleted != true &&
     slug.current == $slug &&
     defined(price) &&
     price > 0 &&
@@ -1399,7 +1399,7 @@ export async function getStoreProductBySlug(
   if (requestedIds.length) {
     const curated = await client.fetch<SanityProductRecord[]>(
       `*[
-        _type == "product" &&
+        _type == "product" && dbk189Deleted != true &&
         _id in $ids &&
         defined(price) &&
         price > 0 &&
@@ -1435,7 +1435,7 @@ export async function getRelatedStoreProducts(
           SanityProductRecord[]
         >(
           `*[
-            _type == "product" &&
+            _type == "product" && dbk189Deleted != true &&
             _id != $id &&
             defined(price) &&
             price > 0 &&
@@ -1471,7 +1471,7 @@ export async function getRelatedStoreProducts(
       SanityProductRecord[]
     >(
       `*[
-        _type == "product" &&
+        _type == "product" && dbk189Deleted != true &&
         _id != $id &&
         defined(price) &&
         price > 0 &&

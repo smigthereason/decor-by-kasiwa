@@ -1,5 +1,6 @@
 "use client";
 
+import CatalogueDeletionDialog from "@/components/backoffice/CatalogueDeletionDialog";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -71,6 +72,7 @@ type EditorProduct = {
   initialStock?: number;
   nonVariantStock?: { onHand: number; incoming: number };
   legacyStockLocations?:LegacyLocation[];
+  dbk189DeletedVariants?:string[];
   dbk151Pending?:boolean; dbk151VariantAllocated?:boolean; dbk151AllocationCommitted?:boolean;
   ecommerceEnabled?: boolean;
   posEnabled?: boolean;
@@ -79,6 +81,7 @@ type EditorProduct = {
   bestSeller?: boolean;
   onSale?: boolean;
   available?: boolean;
+  dbk189Archived?: boolean;
   inventory?: { _rev?: string; locationBalances?: Array<{ store?: { _ref?: string }; storeId?: string; onHand?: number; variants?: Array<{ variantId?: string; onHand?: number }> }>; location?: string; defaultStoreId?: string; defaultStoreName?: string; defaultStoreCode?: string; defaultStoreType?: "MAIN" | "BRANCH"; reserved?: number; incoming?: number; reorderPoint?: number; unitCost?: number } | null;
 };
 
@@ -124,13 +127,17 @@ async function readApiResponse<T extends Record<string, unknown>>(response: Resp
   } as T & { message?: string };
 }
 
-export default function ProductCreatePage({ productId, mode = "admin", assignedStoreId }: { productId?: string; mode?: "admin" | "manager"; assignedStoreId?: string }) {
+export default function ProductCreatePage({ productId, mode = "admin", assignedStoreId }: { productId?: string; mode?: "admin" | "manager" | "store"; assignedStoreId?: string }) {
   const router = useRouter();
+  const [deleteVariantKey,setDeleteVariantKey]=useState<string|null>(null);
   const { data: session } = useSession();
+  const canDeleteVariant = ["ADMIN","STORE","MANAGER"].includes(session?.user?.role || "");
   const canRemoveImages = session?.user?.role === "ADMIN" || session?.user?.role === "STORE";
   const [removingImage, setRemovingImage] = useState<string | null>(null);
   const isEditing = Boolean(productId);
   const managerMode = mode === "manager";
+  const storeMode = mode !== "admin";
+  const productBase = storeMode ? "/store/products" : "/admin/products";
   const [options, setOptions] = useState<OptionsPayload>({ categories: [], collections: [], spaces: [], styles: [], products: [], storeLocations: [] });
   const [product, setProduct] = useState<EditorProduct | null>(null);
   const [primaryCategory, setPrimaryCategory] = useState("");
@@ -451,8 +458,8 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
     }
     form.set("galleryExisting", JSON.stringify(existingGallery.map((image) => ({ key: image._key, assetRef: image.assetRef }))));
 
-    if (!salesChannels.ecommerce && !salesChannels.pos) {
-      setMessage("Select at least one sales channel: E-commerce or POS.");
+    if (!salesChannels.ecommerce && !salesChannels.pos && visibility.available) {
+      setMessage("Select a sales channel to publish, or turn off Available in shop to save a draft.");
       setSaving(false);
       return;
     }
@@ -574,7 +581,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
       setRetryVariantRegistration(false);
       const destinationId = productId || payload.productId;
       if (!destinationId) throw new Error("Product saved but its ID was not returned.");
-      router.push(managerMode ? `/store/products/${encodeURIComponent(destinationId)}` : `/admin/products/${encodeURIComponent(destinationId)}`);
+      router.push(`${productBase}/${encodeURIComponent(destinationId)}`);
       router.refresh();
     } catch (cause) {
       setMessage(cause instanceof Error ? cause.message : `Unable to ${isEditing ? "update" : "create"} product.`);
@@ -587,7 +594,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
   }
 
   if (isEditing && !product) {
-    return <div className="p-8"><Link href={managerMode ? "/store/products" : "/admin/products"} className="text-sm underline">Back to products</Link><p className="mt-6 text-sm text-red-700">{message || "Product could not be loaded."}</p></div>;
+    return <div className="p-8"><Link href={productBase} className="text-sm underline">Back to products</Link><p className="mt-6 text-sm text-red-700">{message || "Product could not be loaded."}</p></div>;
   }
 
   const inventory = product?.inventory;
@@ -601,8 +608,9 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
 
   return (
     <div className="min-h-full bg-[var(--paper-2)]">
+      {deleteVariantKey && productId && <CatalogueDeletionDialog productId={productId} scope={deleteVariantKey} onClose={()=>setDeleteVariantKey(null)} onDeleted={()=>window.location.reload()}/>}
       <header className="border-b hairline bg-[var(--paper)] px-4 py-6 sm:px-6 lg:px-10">
-        <Link href={managerMode ? "/store/products" : (isEditing && productId ? `/admin/products/${encodeURIComponent(productId)}` : "/admin/products")} className="group inline-flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]"><ArrowLeft size={13} className="transition-transform group-hover:-translate-x-1"/>{managerMode ? "Back to products" : (isEditing ? "Back to product" : "Back to products")}</Link>
+        <Link href={isEditing && productId ? `${productBase}/${encodeURIComponent(productId)}` : productBase} className="group inline-flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)]"><ArrowLeft size={13} className="transition-transform group-hover:-translate-x-1"/>{isEditing ? "Back to product" : "Back to products"}</Link>
         <p className="kicker mt-5 text-[var(--muted)]">Product catalogue</p>
         <h1 className="mt-2 text-3xl font-medium tracking-[-0.04em]">{isEditing ? `Edit ${product?.name || "product"}` : "Add a new product"}</h1>
         <p className="mt-3 max-w-3xl text-sm leading-6 text-[var(--muted)]">{managerMode ? "Managers can edit catalogue details and prices. Stock quantities are read-only and production cost is hidden." : (isEditing ? "Every catalogue section available during product creation can be updated here." : "Create a product directly in the Decor By Kasiwa catalogue. New products start with zero stock; add inventory after saving.")}</p>
@@ -646,18 +654,16 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
           </Card>
 
           <Card title="Variants" action={<div className="flex items-center gap-2">
-            {variants.some(v=>v.retired) && <button type="button" onClick={()=>setShowRemovedVariants(v=>!v)} className="rounded-full border hairline px-3 py-2 text-[9px] font-semibold uppercase">{showRemovedVariants ? 'Hide removed' : `Show removed (${variants.filter(v=>v.retired).length})`}</button>}
+            {variants.some(v=>v.retired && !product?.dbk189DeletedVariants?.includes(v._key || "")) && <button type="button" onClick={()=>setShowRemovedVariants(v=>!v)} className="rounded-full border hairline px-3 py-2 text-[9px] font-semibold uppercase">{showRemovedVariants ? 'Hide removed' : `Show removed (${variants.filter(v=>v.retired && !product?.dbk189DeletedVariants?.includes(v._key || "")).length})`}</button>}
             <button type="button" disabled={Boolean(product?.dbk151Pending)} onClick={()=>setVariants((current)=>[...current,blankVariant()])} className="inline-flex items-center gap-2 rounded-full border hairline px-3 py-2 text-[9px] font-semibold uppercase"><Plus size={12}/>Add variant</button>
           </div>}>
             <p className="mb-4 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-[11px] leading-5 text-[var(--muted)]">{neonInventory
               ? "Stock is managed through Inventory. New products and variants start with zero stock. Saved variant identifiers are retained to protect stock and sales history."
               : "Stock quantities are company totals. Saving allocates the unassigned remainder to the selected inventory location; stock already at other stores is preserved."}</p>
-            {variants.length === 0 ? <p className="text-sm text-[var(--muted)]">No variants. The product will use its main price and stock.</p> : <div className="space-y-3">{variants.map((variant,index)=>variant.retired && !showRemovedVariants ? null : <div key={variant._key || index} className="rounded-xl border hairline bg-[var(--paper-2)] p-4"><div className="mb-3 flex items-center justify-between"><p className="text-xs font-semibold">Variant {index+1}{variant.retired ? ' · Removed from sales' : ''}</p>{isEditing && neonInventory && variant._key && persistedVariantKeys.has(variant._key)
+            {variants.length === 0 ? <p className="text-sm text-[var(--muted)]">No variants. The product will use its main price and stock.</p> : <div className="space-y-3">{variants.map((variant,index)=>product?.dbk189DeletedVariants?.includes(variant._key || "") || (variant.retired && !showRemovedVariants) ? null : <div key={variant._key || index} className="rounded-xl border hairline bg-[var(--paper-2)] p-4"><div className="mb-3 flex items-center justify-between"><p className="text-xs font-semibold">Variant {index+1}{variant.retired ? ' · Removed from sales' : ''}</p>{isEditing && neonInventory && variant._key && persistedVariantKeys.has(variant._key)
   ? (variant.retired
-    ? <button type="button" disabled={saving} onClick={()=>void updateRegisteredVariantStatus(variant._key!, false)} className="rounded-full border hairline px-3 py-1 text-xs">Restore variant</button>
-    : Number(variant.stockQuantity || 0) > 0 || !canRemoveImages
-      ? <span className="text-[10px] text-[var(--muted)]" title="This variant has stock at a store and cannot be removed from sales yet.">Stocked · retained</span>
-      : <button type="button" disabled={saving} onClick={()=>void updateRegisteredVariantStatus(variant._key!, true)} className="inline-flex items-center gap-1 text-xs text-red-700"><Trash2 size={13}/>Remove</button>)
+    ? (canRemoveImages ? <button type="button" disabled={saving} onClick={()=>void updateRegisteredVariantStatus(variant._key!, false)} className="rounded-full border hairline px-3 py-1 text-xs">Restore variant</button> : <span className="text-xs text-[var(--muted)]">Retained · restoration restricted</span>)
+    : canDeleteVariant ? <button type="button" disabled={saving} onClick={()=>setDeleteVariantKey(variant._key!)} className="inline-flex items-center gap-1 text-xs text-red-700"><Trash2 size={13}/>Delete variant</button> : <span className="text-xs text-[var(--muted)]">Registered</span>)
   : <button type="button" onClick={()=>setVariants((current)=>current.filter((_,i)=>i!==index))} aria-label={`Remove unsaved variant ${index+1}`}><Trash2 size={14}/></button>}</div>{variant.imageUrl && !variant.image && <div className="mb-3 flex items-center gap-2"><img src={variant.imageUrl} alt="Current variant" className="h-20 w-20 rounded-lg border hairline object-cover"/>{canRemoveImages && variant._key && <button type="button" disabled={Boolean(removingImage) || saving} onClick={() => void removeExistingImage("variant", variant._key)} className="inline-flex items-center gap-1 rounded-full border border-red-200 px-3 py-2 text-xs text-red-700 disabled:opacity-50"><Trash2 size={13}/>Remove variant image</button>}</div>}<div className="grid gap-3 sm:grid-cols-3">{(["title","colour","size","sku","price","stockQuantity"] as const).map((key)=><Field key={key} label={key === "stockQuantity" ? "Stock (read-only)" : key[0].toUpperCase()+key.slice(1)}><input type={["price","stockQuantity"].includes(key)?"number":"text"} min={["price","stockQuantity"].includes(key)?0:undefined} value={variant[key]} readOnly={(managerMode || neonInventory) && key === "stockQuantity"} aria-readonly={(managerMode || neonInventory) && key === "stockQuantity"} onChange={(e)=>{if ((managerMode || neonInventory) && key === "stockQuantity") return;setVariants((current)=>current.map((item,i)=>i===index?{...item,[key]:e.target.value}:item));}}/></Field>)}</div><label className="mt-3 block text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--muted)]">{variant.imageUrl ? "Replace variant image" : "Variant image"}<input type="file" accept="image/*" onChange={(e)=>setVariants((current)=>current.map((item,i)=>i===index?{...item,image:e.target.files?.[0]}:item))} className="mt-2 block w-full text-xs normal-case tracking-normal"/></label>{variant.image && <button type="button" onClick={() => setVariants((current) => current.map((item, i) => i === index ? { ...item, image: undefined } : item))} className="mt-2 inline-flex items-center gap-1 text-xs text-red-700"><Trash2 size={12}/>Clear selected variant image</button>}</div>)}</div>}
           </Card>
         </div>
@@ -666,7 +672,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
           <Card title="Inventory">
             {isEditing && inventory?.defaultStoreId && <p className="mb-4 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-xs text-[var(--muted)]">
               Currently allocated to {inventory.defaultStoreName || "this store"}: <strong>{currentLocationBalance?.onHand ?? 0} unit(s)</strong>.
-              {managerMode ? "Stock quantities are read-only for Managers." : "The stock fields below show company-wide totals; saving will assign only the unallocated balance to this store. Other stores are preserved."}
+              {managerMode ? "Stock quantities are read-only and scoped to your assigned branch." : "The stock fields below show company-wide totals; saving will assign only the unallocated balance to this store. Other stores are preserved."}
             </p>}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
               {variants.length > 0 ? (
@@ -685,7 +691,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
                 <div className="sm:col-span-2 space-y-2 rounded-xl border hairline p-3 text-sm">
                   <p className="font-semibold">Inventory locations (read-only)</p>
                   <p>Default store: {inventory?.defaultStoreId ? locationName(inventory.defaultStoreId) : "No default store recorded"}</p>
-                  <p>Registered stock locations: {stockLocationIds.length ? stockLocationIds.map(locationName).join(", ") : "No allocated stock locations"}</p>
+                  <p>{managerMode ? "Your registered stock location" : "Registered stock locations"}: {stockLocationIds.length ? stockLocationIds.map(locationName).join(", ") : "No allocated stock locations"}</p>
                   <p className="text-xs text-[var(--muted)]">Existing location assignments and stock balances are retained when saving catalogue changes. Use Inventory to manage stock locations and transfers.</p>
                 </div>
               ) : (
@@ -718,6 +724,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
 
           <Card title="Sales channels">
             <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Choose where this product can be sold. Keep both enabled to sell it online and at the POS.</p>
+            {isEditing && product?.dbk189Archived === true && !product.dbk151Pending && <p className="mb-4 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-xs">Archived from active sales. You can save catalogue edits with both channels off. To restore sales, enable the intended channels and visibility, then save.</p>}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
               <ChannelToggle label="E-commerce" description="Customer-facing online shop" checked={salesChannels.ecommerce} onChange={(checked) => setSalesChannels((current) => ({ ...current, ecommerce: checked }))} />
               <ChannelToggle label="Point of Sale" description="Admin/store POS only" checked={salesChannels.pos} onChange={(checked) => setSalesChannels((current) => ({ ...current, pos: checked }))} />

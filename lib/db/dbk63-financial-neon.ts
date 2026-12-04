@@ -99,7 +99,7 @@ export async function dbk63ListReconciliation(storeId?:string) {
       return {
         id:p.event_key,reference:p.provider_reference,orderNumber:o.order_number,
         customerName:history.customerName,customerPhone:history.customerPhone,
-        provider:'manual',channel:'POS',status:'completed',amount:minor/100,
+        provider:'manual',channel:'POS',salesChannel:'POS',paymentMethod:'external',status:'completed',amount:minor/100,
         providerTransactionId:'',providerReceiptNumber:p.provider_reference,
         processedByName:history.soldByName,createdAt:new Date(p.recorded_at).toISOString(),
         paidAt:new Date(p.recorded_at).toISOString(),storeLocationId:history.storeLocationId,

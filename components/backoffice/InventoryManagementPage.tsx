@@ -41,6 +41,8 @@ type InventoryMovement = {
   stockAfter?: number;
   incomingBefore?: number;
   incomingAfter?: number;
+  sourceStoreId?: string;
+  destinationStoreId?: string;
   sourceLocation?: string;
   destination?: string;
   unitCost?: number;
@@ -143,10 +145,12 @@ export default function InventoryManagementPage() {
   const canManage = role === "ADMIN" || role === "STORE" || role === "MANAGER" || role === "STORE_STAFF";
   const hideProcurement = role === "MANAGER" || role === "STORE_STAFF";
   // DBK-124: Managers may purchase/receive at their assigned branch only.
-  // Sales Staff remain read-only; cross-branch transfers stay Admin/Store Manager only.
+  // Sales Staff remain read-only; Managers may transfer out of their assigned branch.
   const canChangeStock = role === "ADMIN" || role === "STORE" || role === "MANAGER";
-  const canTransferStock = role === "ADMIN" || role === "STORE";
-  const canCorrectStock = role === "ADMIN" || role === "STORE";
+  const canTransferStock = role === "ADMIN" || role === "STORE" || role === "MANAGER";
+  const [managerVoidEnabled, setManagerVoidEnabled] = useState(false);
+  const managerVoidOnly = role === "MANAGER";
+  const canCorrectStock = role === "ADMIN" || role === "STORE" || (managerVoidOnly && managerVoidEnabled);
   const [search, setSearch] = useState("");
   const [stockFilter, setStockFilter] = useState<"all" | "low" | "out">("all");
   const [location, setLocation] = useState("All");
@@ -202,8 +206,8 @@ export default function InventoryManagementPage() {
     setSelectedVariantId("");
     setVariantQuantities({});
     setVariantSearch("");
-    setSourceStoreId("");
-    setDestinationStoreId(role === "MANAGER" ? assignedStoreId : "");
+    setSourceStoreId(role === "MANAGER" && nextAction === "TRANSFER" ? assignedStoreId : "");
+    setDestinationStoreId(role === "MANAGER" && nextAction !== "TRANSFER" ? assignedStoreId : "");
     window.requestAnimationFrame(() => actionSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
@@ -220,9 +224,10 @@ export default function InventoryManagementPage() {
       if (filters.type) params.set("type", filters.type);
       if (offset) params.set("offset", String(offset));
       const response = await fetch(`/api/backoffice/inventory/movements?${params.toString()}`, { cache: "no-store" });
-      const payload = (await response.json()) as { movements?: InventoryMovement[]; hasMore?: boolean; message?: string };
+      const payload = (await response.json()) as { movements?: InventoryMovement[]; hasMore?: boolean; managerVoidEnabled?: boolean; message?: string };
       if (!response.ok) throw new Error(payload.message || "Unable to load stock movements.");
       if (requestNumber !== movementRequestNumber.current) return;
+      setManagerVoidEnabled(payload.managerVoidEnabled === true);
       const nextMovements = payload.movements || [];
       setMovements((previous) => offset ? [...previous, ...nextMovements] : nextMovements);
       setMovementHasMore(Boolean(payload.hasMore));
@@ -265,18 +270,23 @@ export default function InventoryManagementPage() {
     } finally { setCorrectingMovement(false); }
   }
 
+  function canCorrectMovement(movement: InventoryMovement) {
+    if (!canCorrectStock) return false;
+    if (!managerVoidOnly) return true;
+    return Boolean(assignedStoreId && !movement.archived && movement._id.startsWith('dbk69.dbk69-') && (movement.movementType === "TRANSFER" ? movement.sourceStoreId : movement.destinationStoreId) === assignedStoreId);
+  }
   function beginCorrection(movement: InventoryMovement) {
-    if (!canCorrectStock || Number(movement.quantityChange || 0) < 0 || (!movement._rev && !movement._id.startsWith('dbk69.dbk69-'))) return;
+    if (!canCorrectMovement(movement) || (movement.movementType === "RECEIPT" && Number(movement.quantityChange || 0) < 0) || (!movement._rev && !movement._id.startsWith('dbk69.dbk69-'))) return;
     setEditingMovement(movement);
     setCorrectedQuantity(String(movement.correctedQuantity ?? Math.abs(Number(movement.quantityChange || 0))));
-    setVoidMovement(false);
+    setVoidMovement(managerVoidOnly);
     setCorrectionReason("");
     setMovementError(null);
   }
 
   async function submitCorrection(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canCorrectStock || !editingMovement || Number(editingMovement.quantityChange || 0) < 0 || (!editingMovement._rev && !editingMovement._id.startsWith('dbk69.dbk69-')) || correctingMovement) return;
+    if (!editingMovement || !canCorrectMovement(editingMovement) || (managerVoidOnly && !voidMovement) || (editingMovement.movementType === "RECEIPT" && Number(editingMovement.quantityChange || 0) < 0) || (!editingMovement._rev && !editingMovement._id.startsWith('dbk69.dbk69-')) || correctingMovement) return;
     if (voidMovement && !window.confirm("Void this movement? The inventory ledger will be adjusted, and the original record will remain in the audit trail. This cannot be undone as a simple edit.")) return;
     setCorrectingMovement(true);
     setMovementError(null);
@@ -318,7 +328,10 @@ export default function InventoryManagementPage() {
       setStoreLocations(stores);
       setAssignedStoreId(payload.assignedStoreId || "");
       if ((role === "MANAGER" || role === "STORE_STAFF") && payload.assignedStoreId) setLocation(payload.assignedStoreId);
-      if (role === "MANAGER" && payload.assignedStoreId) setDestinationStoreId(payload.assignedStoreId);
+      if (role === "MANAGER" && payload.assignedStoreId) {
+        if (action === "TRANSFER") setSourceStoreId(payload.assignedStoreId);
+        else setDestinationStoreId(payload.assignedStoreId);
+      }
     } catch {
       // Stock list can still render if store configuration is temporarily unavailable.
     }
@@ -447,8 +460,8 @@ export default function InventoryManagementPage() {
       setNote("");
       setSelectedProductId("");
       setSelectedVariantId("");
-      setSourceStoreId("");
-      setDestinationStoreId("");
+      setSourceStoreId(role === "MANAGER" && action === "TRANSFER" ? assignedStoreId : "");
+      setDestinationStoreId(role === "MANAGER" && action !== "TRANSFER" ? assignedStoreId : "");
       await Promise.all([refresh(), loadMovements()]);
     } catch (cause) {
       setMessage(stockPublicMessage(cause, "Unable to update inventory."));
@@ -481,7 +494,7 @@ export default function InventoryManagementPage() {
     {key:"retailPrice",label:"Retail Price"},
   ];
 
-  const movementHeadings = ["Date","Movement","Product / variant","Qty","From / To",...(!hideProcurement ? ["Procurement value"] : []),"Recorded by","Reference / note",...(canCorrectStock ? ["Correct / Void"] : [])];
+  const movementHeadings = ["Date","Movement","Product / variant","Qty","From / To",...(!hideProcurement ? ["Procurement value"] : []),"Recorded by","Reference / note",...(canCorrectStock ? [managerVoidOnly ? "Void" : "Correct / Void"] : [])];
   const inventoryHeadings = ["Product","SKU","Location","On hand","Reserved","Available","Incoming","Status",...(!hideProcurement ? ["Cost"] : []),"Retail",""];
 
   return (
@@ -551,7 +564,7 @@ export default function InventoryManagementPage() {
               {action === "RECEIVE" && <span id="receive-quantity-help" className="text-[11px] font-normal text-[var(--muted)]">{stockReduction ? `Reduction: −${quantity || "0"} units` : `Receipt: +${quantity || "0"} units`}</span>}
             </label>}
             {(action === "PURCHASE" || action === "RECEIVE") && <StoreSelect label="Store / location" value={destinationStoreId} onChange={setDestinationStoreId} locations={role === "MANAGER" ? storeLocations.filter(store => store._id === assignedStoreId) : storeLocations} disabled={role === "MANAGER"} wide/>}
-            {action === "TRANSFER" && <><StoreSelect label="Source store" value={sourceStoreId} onChange={setSourceStoreId} locations={storeLocations} includeUnallocated={(role === "ADMIN" || role === "STORE") && unallocated > 0}/><StoreSelect label="Destination store" value={destinationStoreId} onChange={setDestinationStoreId} locations={storeLocations.filter((store)=>store._id!==sourceStoreId)}/></>}
+            {action === "TRANSFER" && <><StoreSelect label="Source store" value={sourceStoreId} onChange={setSourceStoreId} locations={role === "MANAGER" ? storeLocations.filter(store => store._id === assignedStoreId) : storeLocations} disabled={role === "MANAGER"} includeUnallocated={(role === "ADMIN" || role === "STORE") && unallocated > 0}/><StoreSelect label="Destination store" value={destinationStoreId} onChange={setDestinationStoreId} locations={storeLocations.filter((store)=>store._id!==sourceStoreId)}/></>}
             <label className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12">{stockReduction ? "Reason for reduction (required)" : "Note / reference"}<input value={note} onChange={(e)=>setNote(e.target.value)} maxLength={500} placeholder={stockReduction ? "e.g. Damaged stock correction" : action === "PURCHASE" ? "Supplier, invoice or PO reference" : "Optional reference"} className="min-h-12 w-full rounded-xl border hairline bg-white px-4 py-2.5 font-normal"/>{stockReduction && <span className="text-[11px] font-normal text-[var(--muted)]">Minimum 5 characters. The reason is saved in stock history.</span>}</label>
           </fieldset>
 
@@ -655,7 +668,7 @@ export default function InventoryManagementPage() {
               <tbody>{movements.map((movement) => {
                 const label = movement.movementType === "PURCHASE" ? "Purchase stock" : movement.movementType === "RECEIPT" ? "Receive stock" : "Transfer stock";
                 const route = movement.movementType === "PURCHASE" ? `Supplier → ${movement.destination || "Store"}` : movement.movementType === "RECEIPT" ? `${Number(movement.quantityChange || 0) < 0 ? "Stock correction" : "Incoming"} → ${movement.destination || "Store"}` : `${movement.sourceLocation || "Store"} → ${movement.destination || "Store"}`;
-                return <tr key={movement._id} className="border-b hairline last:border-0"><td className="whitespace-nowrap px-4 py-3 text-xs">{movement.createdAt ? new Date(movement.createdAt).toLocaleString("en-KE", { timeZone: "Africa/Nairobi" }) : "—"}</td><td className="px-4 py-3 text-xs font-semibold">{label}</td><td className="px-4 py-3 text-xs">{movement.productName || "Product"}{movement.variantLabel ? <><br/><span className="text-[10px] text-[var(--muted)]">{movement.variantLabel}</span></> : null}</td><td className="whitespace-nowrap px-4 py-3 text-xs font-semibold tabular-nums">{movement.movementType === "TRANSFER" || Number(movement.quantityChange || 0) < 0 ? "−" : "+"}{Math.abs(movement.correctedQuantity ?? Number(movement.quantityChange || 0)).toLocaleString("en-KE")}{movement.correctedAt && <span className="mt-1 block text-[9px] text-amber-700">{movement.voidedAt ? "Voided" : "Corrected"}</span>}</td><td className="px-4 py-3 text-xs text-[var(--muted)]">{route}</td>{!hideProcurement && <td className="px-4 py-3 text-xs">{formatKes(Number(movement.movementValue || 0))}</td>}<td className="px-4 py-3 text-xs">{movement.actorName || "—"}</td><td className="px-4 py-3 text-[10px] text-[var(--muted)]"><span className="font-semibold text-[var(--ink)]">{movement.movementNumber || "—"}</span>{movement.note ? <><br/>{movement.note}</> : null}{movement.correctionReason ? <><br/><span className="text-amber-700">Correction by {movement.correctedBy || "staff"}: {movement.correctionReason}</span></> : null}</td>{canCorrectStock && <td className="px-4 py-3 text-xs"><button type="button" disabled={Number(movement.quantityChange || 0) < 0 || (!movement.archived && !movement._rev && !movement._id.startsWith('dbk69.dbk69-')) || correctingMovement || Boolean(movement.voidedAt) || movement.correctedQuantity === 0} onClick={() => movement.archived ? void restoreArchivedMovement(movement) : beginCorrection(movement)} className="inline-flex items-center gap-1 rounded-full border hairline px-3 py-2 font-semibold disabled:opacity-50"><Pencil size={12}/> {Number(movement.quantityChange || 0) < 0 ? "Audited reduction" : movement.voidedAt || movement.correctedQuantity === 0 ? "Voided" : movement.archived ? "Restore to edit" : "Edit / Void"}</button></td>}</tr>;
+                return <tr key={movement._id} className="border-b hairline last:border-0"><td className="whitespace-nowrap px-4 py-3 text-xs">{movement.createdAt ? new Date(movement.createdAt).toLocaleString("en-KE", { timeZone: "Africa/Nairobi" }) : "—"}</td><td className="px-4 py-3 text-xs font-semibold">{label}</td><td className="px-4 py-3 text-xs">{movement.productName || "Product"}{movement.variantLabel ? <><br/><span className="text-[10px] text-[var(--muted)]">{movement.variantLabel}</span></> : null}</td><td className="whitespace-nowrap px-4 py-3 text-xs font-semibold tabular-nums">{movement.movementType === "TRANSFER" || (movement.movementType === "RECEIPT" && Number(movement.quantityChange || 0) < 0) ? "−" : "+"}{Math.abs(movement.correctedQuantity ?? Number(movement.quantityChange || 0)).toLocaleString("en-KE")}{movement.correctedAt && <span className="mt-1 block text-[9px] text-amber-700">{movement.voidedAt ? "Voided" : "Corrected"}</span>}</td><td className="px-4 py-3 text-xs text-[var(--muted)]">{route}</td>{!hideProcurement && <td className="px-4 py-3 text-xs">{formatKes(Number(movement.movementValue || 0))}</td>}<td className="px-4 py-3 text-xs">{movement.actorName || "—"}</td><td className="px-4 py-3 text-[10px] text-[var(--muted)]"><span className="font-semibold text-[var(--ink)]">{movement.movementNumber || "—"}</span>{movement.note ? <><br/>{movement.note}</> : null}{movement.correctionReason ? <><br/><span className="text-amber-700">Correction by {movement.correctedBy || "staff"}: {movement.correctionReason}</span></> : null}</td>{canCorrectStock && <td className="px-4 py-3 text-xs"><button type="button" disabled={!canCorrectMovement(movement) || (movement.movementType === "RECEIPT" && Number(movement.quantityChange || 0) < 0) || (!movement.archived && !movement._rev && !movement._id.startsWith('dbk69.dbk69-')) || correctingMovement || Boolean(movement.voidedAt) || movement.correctedQuantity === 0} onClick={() => movement.archived ? void restoreArchivedMovement(movement) : beginCorrection(movement)} className="inline-flex items-center gap-1 rounded-full border hairline px-3 py-2 font-semibold disabled:opacity-50"><Pencil size={12}/> {(movement.movementType === "RECEIPT" && Number(movement.quantityChange || 0) < 0) ? "Audited reduction" : movement.voidedAt || movement.correctedQuantity === 0 ? "Voided" : movement.archived ? "Restore to edit" : managerVoidOnly ? "Void" : "Edit / Void"}</button></td>}</tr>;
               })}</tbody>
             </table>
             {!movementLoading && !movementError && movements.length === 0 && <p className="p-8 text-center text-xs text-[var(--muted)]">No stock movements match the selected filters.</p>}
@@ -666,7 +679,7 @@ export default function InventoryManagementPage() {
               <button type="button" onClick={() => setEditingMovement(null)} disabled={correctingMovement} className="rounded-full border px-3 py-2 text-xs">Cancel</button>
             </div>
             <p className="mt-3 text-xs leading-5">Edit changes the quantity. Void safely reverses the remaining effect of the movement, without deleting its audit history. Product, variant and stores cannot be changed. Corrections that would make stock or incoming negative are rejected.</p>
-            <label className="mt-3 flex items-center gap-2 text-xs font-semibold"><input type="checkbox" checked={voidMovement} onChange={(event) => setVoidMovement(event.target.checked)} /> Void this movement instead of editing its quantity</label>
+            <label className="mt-3 flex items-center gap-2 text-xs font-semibold"><input type="checkbox" checked={voidMovement} disabled={managerVoidOnly} onChange={(event) => setVoidMovement(event.target.checked)} /> Void this movement instead of editing its quantity</label>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <label className="grid gap-1 text-xs font-semibold">Correct quantity<input required={!voidMovement} disabled={voidMovement} type="number" min="1" step="1" value={voidMovement ? "0" : correctedQuantity} onChange={(event) => setCorrectedQuantity(event.target.value)} className="min-h-11 rounded-lg border bg-white px-3 font-normal disabled:opacity-60" /></label>
               <label className="grid gap-1 text-xs font-semibold">Reason for correction<input required minLength={5} maxLength={500} value={correctionReason} onChange={(event) => setCorrectionReason(event.target.value)} placeholder="e.g. Supplier delivery note had the wrong count" className="min-h-11 rounded-lg border bg-white px-3 font-normal" /></label>
@@ -680,7 +693,7 @@ export default function InventoryManagementPage() {
         </div>
       </section>}
 
-      <section className="p-4 sm:p-6 lg:p-8">{filtered.length ? <div className="overflow-hidden rounded-xl border hairline bg-[var(--paper)]"><div className="max-h-[75vh] max-w-full overflow-auto overscroll-contain" role="region" aria-label="Inventory products, scroll to view more rows"><table className="w-full min-w-[1000px] text-left"><thead><tr className="border-b hairline">{inventoryHeadings.map((heading)=><th key={heading} scope="col" className="sticky top-0 z-20 bg-[var(--paper)] px-4 py-3 text-[9px] font-semibold uppercase tracking-[0.1em] text-[var(--muted)] shadow-[0_1px_0_var(--muted)]">{heading}</th>)}</tr></thead><tbody>{filtered.map((item)=><tr key={item.id} className="border-b hairline last:border-0"><td className="px-4 py-4 text-sm font-semibold">{item.name}{item.variants?.length?<span className="ml-2 text-[9px] font-normal text-[var(--muted)]">{item.variants.length} variants</span>:null}</td><td className="px-4 py-4 text-xs">{item.sku}</td><td className="px-4 py-4 text-xs text-[var(--muted)]">{item.location}</td><td className="px-4 py-4 text-xs font-semibold">{item.onHand}</td><td className="px-4 py-4 text-xs">{item.reserved}</td><td className="px-4 py-4 text-xs font-semibold">{availableStock(item)}</td><td className="px-4 py-4 text-xs">{item.incoming}</td><td className="px-4 py-4"><StatusPill value={stockStatus(item)}/></td>{!hideProcurement&&<td className="px-4 py-4 text-xs">{formatKes(item.unitCost)}</td>}<td className="px-4 py-4 text-xs font-semibold">{formatKes(item.retailPrice)}</td><td className="px-4 py-4 text-right"><div className="flex items-center justify-end gap-2">{canCorrectStock && <button type="button" onClick={() => openAction("PURCHASE", item.id)} className="min-h-9 rounded-full border hairline px-3 text-[10px] font-semibold hover:border-[var(--brand-green)]" aria-label={`Purchase additional stock for ${item.name}`}>+ Stock</button>}<Link href={`/shop/${item.slug||""}`} className="group inline-grid size-9 place-items-center rounded-full border hairline hover:border-[var(--brand-green)]" aria-label={`Open ${item.name} in shop`}><ArrowUpRight size={14}/></Link></div></td></tr>)}</tbody></table></div></div> : <div className="rounded-xl border hairline bg-[var(--paper)] p-12 text-center"><Boxes size={32} className="mx-auto text-[var(--muted)]"/><p className="mt-4 text-sm font-medium">No matching inventory found</p></div>}</section>
+      <section className="p-4 sm:p-6 lg:p-8">{filtered.length ? <div className="overflow-hidden rounded-xl border hairline bg-[var(--paper)]"><div className="max-h-[75vh] max-w-full overflow-auto overscroll-contain" role="region" aria-label="Inventory products, scroll to view more rows"><table className="w-full min-w-[1000px] text-left"><thead><tr className="border-b hairline">{inventoryHeadings.map((heading)=><th key={heading} scope="col" className="sticky top-0 z-20 bg-[var(--paper)] px-4 py-3 text-[9px] font-semibold uppercase tracking-[0.1em] text-[var(--muted)] shadow-[0_1px_0_var(--muted)]">{heading}</th>)}</tr></thead><tbody>{filtered.map((item)=><tr key={item.id} className="border-b hairline last:border-0"><td className="px-4 py-4 text-sm font-semibold">{item.name}{item.variants?.length?<span className="ml-2 text-[9px] font-normal text-[var(--muted)]">{item.variants.length} variants</span>:null}</td><td className="px-4 py-4 text-xs">{item.sku}</td><td className="px-4 py-4 text-xs text-[var(--muted)]">{item.location}</td><td className="px-4 py-4 text-xs font-semibold">{item.onHand}</td><td className="px-4 py-4 text-xs">{item.reserved}</td><td className="px-4 py-4 text-xs font-semibold">{availableStock(item)}</td><td className="px-4 py-4 text-xs">{item.incoming}</td><td className="px-4 py-4"><StatusPill value={stockStatus(item)}/></td>{!hideProcurement&&<td className="px-4 py-4 text-xs">{formatKes(item.unitCost)}</td>}<td className="px-4 py-4 text-xs font-semibold">{formatKes(item.retailPrice)}</td><td className="px-4 py-4 text-right"><div className="flex items-center justify-end gap-2">{canChangeStock && <button type="button" onClick={() => openAction("PURCHASE", item.id)} className="min-h-9 rounded-full border hairline px-3 text-[10px] font-semibold hover:border-[var(--brand-green)]" aria-label={`Purchase additional stock for ${item.name}`}>+ Stock</button>}<Link href={`/shop/${item.slug||""}`} className="group inline-grid size-9 place-items-center rounded-full border hairline hover:border-[var(--brand-green)]" aria-label={`Open ${item.name} in shop`}><ArrowUpRight size={14}/></Link></div></td></tr>)}</tbody></table></div></div> : <div className="rounded-xl border hairline bg-[var(--paper)] p-12 text-center"><Boxes size={32} className="mx-auto text-[var(--muted)]"/><p className="mt-4 text-sm font-medium">No matching inventory found</p></div>}</section>
     </div>
   );
 }

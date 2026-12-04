@@ -267,6 +267,10 @@ export const product = defineType({
         return new Date(String(value)).getTime() > new Date(String(start)).getTime() || "Sale end must be after sale start.";
       }),
     }),
+    defineField({ name: "dbk189CreateFinished", title: "Stock registration completed", type: "boolean", hidden: true, readOnly: true }),
+    defineField({ name: "dbk189Deleted", title: "Permanently deleted from operations", type: "boolean", hidden: true, readOnly: true }),
+    defineField({ name: "dbk189DeletedVariants", title: "Deleted variant identities", type: "array", of: [{ type: "string" }], hidden: true, readOnly: true }),
+    defineField({ name: "dbk189Archived", title: "Archived from catalogue", type: "boolean", hidden: true, readOnly: true }),
     defineField({ name: "available", title: "Available", type: "boolean", group: "visibility", initialValue: true }),
   ],
   orderings: [

@@ -6,11 +6,13 @@ const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 
 // Exercise the real API handler with in-memory service doubles, never a live DB.
-function fixture({role='ADMIN', previous={wholesalePrice:undefined,wholesaleMinQuantity:7}, category='category.diy'}={}) {
+function fixture({role='ADMIN', previous={wholesalePrice:undefined,wholesaleMinQuantity:7}, category='category.diy', currentProduct={}, existingDraft=null, savedDraft=null}={}) {
   const writes=[];
-  const current={_rev:'rev-1',available:true,variants:[]};
+  const current={_rev:'rev-1',available:true,variants:[],...currentProduct};
   const mock={
     fetch:async (query,params)=>{
+      if(query.includes('"product":') && query.includes('dbk142CreateRequestId')) return existingDraft || {product:null,inventory:null};
+      if(query.includes('"product":') && query.includes('"variantKeys"')) return savedDraft || {product:{_rev:'new-product-rev',variantKeys:[],available:false},inventory:{_rev:'new-inventory-rev'}};
       if(query.includes('dbk151Pending')) return current;
       if(query.includes('[0]{wholesalePrice,wholesaleMinQuantity}')) return previous;
       if(query.includes('primaryCategory._ref')) return category;
@@ -18,8 +20,6 @@ function fixture({role='ADMIN', previous={wholesalePrice:undefined,wholesaleMinQ
       if(query.includes('defaultStore._ref')) return 'store.main';
       if(query.endsWith('[0].price')) return 100;
       if(query.includes('storeLocation')) return {_id:'store.main',name:'Main',locationType:'MAIN'};
-      if(query.includes('"product":') && query.includes('dbk142CreateRequestId')) return {product:null,inventory:null};
-      if(query.includes('"product":') && query.includes('"variantKeys"')) return {product:{_rev:'new-product-rev',variantKeys:[],available:false},inventory:{_rev:'new-inventory-rev'}};
       if(query.startsWith('count(')) return false;
       throw new Error('Unexpected query: '+query);
     },
@@ -77,7 +77,40 @@ test('creation rejects missing or fractional minimum when wholesale is enabled',
 test('DBK188 Manager creates zero-stock product at assigned store; tampered requests and other roles remain blocked',async()=>{
   const permitted=fixture({role:'MANAGER'});const response=await permitted.create({});assert.equal(response.status,201,JSON.stringify(await response.json()));
   const inventory=permitted.writes.find(x=>x.create?._type==='inventoryRecord').create;assert.equal(inventory.defaultStore._ref,'store.main');assert.equal(inventory.locationBalances[0].onHand,0);
-  for(const [role,body,code] of [['MANAGER',{initialStock:5},'PRODUCT_STOCK_FIELDS_FORBIDDEN'],['MANAGER',{storeLocationId:'other'},'PRODUCT_STORE_SCOPE'],['STORE',{},'PRODUCT_ROLE_REQUIRED'],['STORE_STAFF',{},'PRODUCT_ROLE_REQUIRED']]){
+  const store=fixture({role:'STORE'});assert.equal((await store.create({})).status,201);
+  const stock=fixture({role:'STORE'});assert.equal((await stock.create({initialStock:5})).status,400);assert.equal(stock.writes.length,0);
+  for(const [role,body,code] of [['MANAGER',{initialStock:5},'PRODUCT_STOCK_FIELDS_FORBIDDEN'],['MANAGER',{storeLocationId:'other'},'PRODUCT_STORE_SCOPE'],['STORE_STAFF',{},'PRODUCT_ROLE_REQUIRED']]){
     const f=fixture({role});const r=await f.create(body);assert.equal(r.status,403);assert.equal((await r.json()).code,code);assert.equal(f.writes.length,0);
   }
+});
+
+
+test('DBK189 archived edits preserve status, restore explicitly; drafts can be saved without sales channels',async()=>{
+  const hidden={available:false,ecommerceEnabled:false,posEnabled:false};
+  const archived={...hidden,dbk189Archived:true};
+  const f=fixture({currentProduct:archived});
+  const r=await f.edit({name:'Archived test item',...hidden,productRevision:'rev-1'});
+  assert.equal(r.status,200,JSON.stringify(await r.json()));assert.equal(f.writes[0].rev,'rev-1');assert.equal(f.writes[0].set.available,false);assert.equal(f.writes[0].set.dbk189Archived,undefined);
+  const restore=fixture({currentProduct:archived});assert.equal((await restore.edit({available:true,ecommerceEnabled:true,posEnabled:false,productRevision:'rev-1'})).status,200);assert.equal(restore.writes[0].set.dbk189Archived,false);
+  const stale=fixture({currentProduct:archived});assert.equal((await stale.edit({available:true,ecommerceEnabled:true,posEnabled:false,productRevision:'stale'})).status,409);assert.equal(stale.writes.length,0);
+  const draft=fixture();assert.equal((await draft.edit({...hidden,productRevision:'rev-1'})).status,200);assert.equal(draft.writes[0].set.dbk189Archived,undefined);
+  const invalid=fixture();const res=await invalid.edit({...hidden,available:true});assert.equal(res.status,400);assert.equal((await res.json()).code,'DBK189_CHANNEL_REQUIRED');assert.equal(invalid.writes.length,0);
+});
+test('all management roles can create unpublished zero-stock drafts, staff cannot',async()=>{
+  for(const role of ['ADMIN','STORE','MANAGER']) {const f=fixture({role});const r=await f.create({available:false,ecommerceEnabled:false,posEnabled:false});assert.equal(r.status,201,JSON.stringify(await r.json()));const product=f.writes.find(x=>x.create?._type==='product').create;assert.equal(product.dbk189Archived,false);assert.equal(product.available,false);assert.equal(product.initialStock,0);assert.equal(f.writes.at(-1).set.dbk189CreateFinished,true);assert.equal(f.writes.at(-1).set.available,false);}
+  const denied=fixture({role:'STORE_STAFF'});assert.equal((await denied.create({available:false,ecommerceEnabled:false,posEnabled:false})).status,403);
+});
+test('DBK189 delayed create retry cannot republish an archived product',async()=>{
+  const archived={available:false,ecommerceEnabled:false,posEnabled:false};
+  const f=fixture({existingDraft:{product:archived,inventory:{_rev:'inventory'}}});const res=await f.create({});assert.equal(res.status,409);assert.equal((await res.json()).code,'DBK189_CREATE_ARCHIVED');assert.equal(f.writes.length,0);
+  // Archive won between the initial draft check and the catalogue read.
+  const g=fixture({savedDraft:{product:{_rev:'r2',...archived},inventory:{_rev:'i'}}});const race=await g.create({});assert.equal(race.status,409);assert.equal((await race.json()).code,'DBK189_CREATE_ARCHIVED');assert.ok(g.writes.every(x=>x.create));
+});
+
+test('completed draft create retry cannot publish or register stock again',async()=>{
+  const f=fixture({savedDraft:{product:{_rev:'r2',available:false,ecommerceEnabled:false,posEnabled:false,dbk189Archived:false,dbk189CreateFinished:true},inventory:{_rev:'i'}}});
+  const r=await f.create({});assert.equal(r.status,200);assert.ok(f.writes.every(x=>x.create));
+});
+test('incomplete new product cannot be edited until zero stock registration is confirmed',async()=>{
+  const f=fixture({currentProduct:{dbk189CreateFinished:false}});const r=await f.edit({name:'Changed'});assert.equal(r.status,409);assert.equal((await r.json()).code,'DBK189_CREATE_PENDING');assert.equal(f.writes.length,0);
 });

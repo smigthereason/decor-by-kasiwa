@@ -16,7 +16,7 @@ import {
 } from "@/lib/inventory/location-stock";
 import { effectiveOnHand, hasVariants, variantLabel, variantStockTotal, type StockVariant } from "@/lib/inventory/stock";
 import { serverClient } from "@/sanity/lib/serverClient";
-import { dbk185ApplyVariantBatch, dbk69ApplyAdminOperation, dbk69InventoryEnabled, dbk69ListMovements, dbk69IsSignedStockReduction, dbk125CorrectMovement, dbk125CorrectionsEnabled } from "@/lib/db/dbk69-inventory-neon";
+import { dbk185ApplyVariantBatch, dbk69ApplyAdminOperation, dbk69InventoryEnabled, dbk69ListMovements, dbk69IsSignedStockReduction, dbk125CorrectMovement, dbk125CorrectionsEnabled, dbk188fManagerVoidEnabled } from "@/lib/db/dbk69-inventory-neon";
 import { dbk109LegacyInventoryWriteBlocked } from "@/lib/db/dbk109-cutover-authority";
 import { dbk120InventoryFailure } from "@/lib/db/dbk120-inventory-errors";
 import { dbk83ArchiveReadsEnabled, dbk83ListArchivedMovements, dbk83GetVerifiedRestorableMovement } from "@/lib/db/dbk83-movement-archive";
@@ -162,6 +162,7 @@ export async function GET(request: Request) {
   return NextResponse.json({
     movements: hideCost ? page.map(({ unitCost: _unitCost, movementValue: _movementValue, ...movement }) => movement) : page,
     hasMore: result.hasMore,
+    managerVoidEnabled: staff.role === "MANAGER" && Boolean(staff.storeLocationId) && dbk188fManagerVoidEnabled(),
   });
 }
 
@@ -180,7 +181,7 @@ export async function POST(request: Request) {
   const staff = await getApiStaff(["ADMIN", "STORE", "MANAGER", "STORE_STAFF"]);
   if (!staff.ok) return NextResponse.json({ message: "Access denied." }, { status: staff.status });
   // DBK-124: Managers may purchase/receive only for their assigned location.
-  // Do not grant sales staff inventory write access or managers cross-branch transfers.
+  // Sales staff cannot write; Managers may transfer only from their assigned branch.
   if (staff.role === "STORE_STAFF") {
     return NextResponse.json({ message: "Sales Staff cannot change stock quantities." }, { status: 403 });
   }
@@ -215,7 +216,10 @@ export async function POST(request: Request) {
     }
     if (!productId) return NextResponse.json({ message: "Select a product." }, { status: 400 });
     if (!action || !["PURCHASE", "RECEIVE", "TRANSFER"].includes(action)) return NextResponse.json({ message: "Choose Purchase stock, Receive stock or Transfer stock." }, { status: 400 });
-    if (staff.role === "MANAGER" && action === "TRANSFER") return NextResponse.json({ message: "Managers cannot transfer stock between branches." }, { status: 403 });
+    if (staff.role === "MANAGER") {
+      if (!staff.storeLocationId || (action === "TRANSFER" ? sourceStoreId !== staff.storeLocationId : destinationStoreId !== staff.storeLocationId)) return NextResponse.json({message:"Managers may purchase, receive or transfer stock out of their assigned branch only."},{status:403});
+      if (action === "TRANSFER" && !dbk69InventoryEnabled()) return NextResponse.json({message:"Manager transfers require the active inventory ledger."},{status:503});
+    }
     if (!lines && (!Number.isSafeInteger(quantity) || quantity === 0 || Math.abs(quantity) > 1000000000 || (quantity < 0 && action !== "RECEIVE"))) {
       return NextResponse.json({ message: "Quantity must be a non-zero whole number. Negative quantities are permitted only for Receive Stock." }, { status: 400 });
     }
@@ -437,8 +441,9 @@ export async function PATCH(request: Request) {
   if (dbk109LegacyInventoryWriteBlocked()) {
     return NextResponse.json({message:'Inventory updates are temporarily unavailable. No stock was changed.'},{status:503});
   }
-  const staff = await getApiStaff(["ADMIN", "STORE"]);
-  if (!staff.ok) return NextResponse.json({ message: "Only Admin and Store Manager can correct stock movements." }, { status: staff.status });
+  const staff = await getApiStaff(["ADMIN", "STORE", "MANAGER"]);
+  if (!staff.ok) return NextResponse.json({ message: "Access denied to stock movement corrections." }, { status: staff.status });
+  if (staff.role === "MANAGER" && (!staff.storeLocationId || !dbk188fManagerVoidEnabled())) return NextResponse.json({message:"Manager movement voiding is not enabled for this store."},{status:403});
   if (dbk69InventoryEnabled()) {
     if (!dbk125CorrectionsEnabled()) return NextResponse.json({
       message:'Stock movement correction is temporarily unavailable.'},{status:409});
@@ -457,6 +462,7 @@ export async function PATCH(request: Request) {
         reason.length<5 || reason.length>500) {
       return NextResponse.json({message:'Invalid movement ID, quantity or correction reason.'},{status:400});
     }
+    if (staff.role === "MANAGER" && (quantity !== 0 || input.voidMovement !== true)) return NextResponse.json({message:"Managers may void eligible movements, not edit their quantity."},{status:403});
     try {
       // Signed receipts represent on-hand adjustments, NOT purchased incoming
       // stock; the legacy DBK-125 correction algorithm assumes positive receipts.
@@ -466,12 +472,13 @@ export async function PATCH(request: Request) {
       const result=await dbk125CorrectMovement({
         correctionId:`dbk125-${randomUUID()}`,operationId,expectedQuantity,
         quantity,reason,actorId:staff.customerId,actorName:staff.customerName,
-        role:staff.role as 'ADMIN'|'STORE',
+        role:staff.role as 'ADMIN'|'STORE'|'MANAGER',assignedStoreId:staff.storeLocationId,
       });
-      return NextResponse.json(result,{headers:{'Cache-Control':'private, no-store'}});
+      return NextResponse.json(staff.role === 'MANAGER' ? {ok:true} : result,{headers:{'Cache-Control':'private, no-store'}});
     } catch(cause) {
       const detail=cause instanceof Error ? cause.message : '';
       console.error('DBK125_NEON_CORRECTION_REJECTED',detail.replace(/[^A-Z0-9_ ]/gi,'').slice(0,110));
+      if (/DBK188F_MANAGER_VOID_SCOPE|DBK188F_MANAGER_VOID_DISABLED/i.test(detail)) return NextResponse.json({message:'You may only void eligible movements from your assigned branch.'},{status:403});
       if (/DBK125_WRITE_GATE_OFF|database host mismatch|database pin missing/i.test(detail))
         return NextResponse.json({message:'Audited correction is temporarily unavailable.'},{status:503});
       if (/DBK125_STALE_QUANTITY|DBK125_ALREADY_VOIDED|DBK125_CORRECTION_ID_REUSED/i.test(detail))
@@ -482,6 +489,7 @@ export async function PATCH(request: Request) {
     }
   }
 
+  if (staff.role === "MANAGER") return NextResponse.json({message:"Manager voiding requires the active audited inventory ledger."},{status:503});
   let input: { movementId?: string; expectedRevision?: string; quantity?: unknown; reason?: string; voidMovement?: boolean };
   try {
     input = await request.json();

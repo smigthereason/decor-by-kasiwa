@@ -18,9 +18,10 @@ export async function PATCH(request: NextRequest, context: {params: Promise<{id:
     if (!body || typeof body.variantKey !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(body.variantKey) || typeof body.retired !== 'boolean' || typeof body.expectedRevision !== 'string' || !body.expectedRevision) return fail('Reload the product and select a valid variant.',400);
     const {id} = await context.params;
     const productId = decodeURIComponent(id);
-    const product = await serverClient.fetch<{_rev:string;dbk151Pending?:string;variants?:Array<{_key:string;retired?:boolean;[key:string]:unknown}>}|null>(
-      `*[_type == "product" && _id == $id][0]{_rev,dbk151Pending,variants}`, {id:productId}, {cache:'no-store'});
+    const product = await serverClient.fetch<{_rev:string;dbk151Pending?:string;dbk189Deleted?:boolean;dbk189DeletedVariants?:string[];variants?:Array<{_key:string;retired?:boolean;[key:string]:unknown}>}|null>(
+      `*[_type == "product" && _id == $id][0]{_rev,dbk151Pending,dbk189Deleted,dbk189DeletedVariants,variants}`, {id:productId}, {cache:'no-store'});
     if (!product) return fail('Product not found.',404);
+    if (product.dbk189Deleted || product.dbk189DeletedVariants?.includes(body.variantKey)) return fail("Deleted variants cannot be restored.",410);
     if (product._rev !== body.expectedRevision) return fail('This product changed. Reload before changing its variants.',409);
     if (product.dbk151Pending) return fail('Finish the pending variant allocation before making changes.',409);
     const variants = product.variants || [];

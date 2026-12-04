@@ -107,7 +107,7 @@ function productAccessDenied(status: 401 | 403, code = "PRODUCT_ROLE_REQUIRED", 
 }
 
 export async function GET() {
-  const staff = await getApiStaff(["ADMIN", "MANAGER"]);
+  const staff = await getApiStaff(["ADMIN", "STORE", "MANAGER"]);
   if (!staff.ok) return productAccessDenied(staff.status);
 
   const [categories, collections, spaces, styles, products, storeLocations] = await Promise.all([
@@ -131,7 +131,7 @@ export async function POST(request: Request) {
       {status:503,headers:{'Cache-Control':'private, no-store'}});
   }
 
-  const staff = await getApiStaff(["ADMIN", "MANAGER"]);
+  const staff = await getApiStaff(["ADMIN", "STORE", "MANAGER"]);
   if (!staff.ok) return productAccessDenied(staff.status);
   // Fail closed if legacy inventory is blocked but the live inventory backend is not available.
   if (!dbk69InventoryEnabled() && dbk109LegacyInventoryWriteBlocked()) {
@@ -205,14 +205,18 @@ export async function POST(request: Request) {
     const existing = neonCreation ? await serverClient.fetch<{
       product: {_id:string;_rev:string;_type:string;name:string;price:number;wholesalePrice?:number;
         wholesaleMinQuantity?:number;primaryCategory?:string;dbk142CreateRequestId?:string;
-        variantKeys?:string[];available?:boolean;slug?:string;sku?:string} | null;
+        variantKeys?:string[];available?:boolean;ecommerceEnabled?:boolean;posEnabled?:boolean;dbk189Archived?:boolean;dbk189Deleted?:boolean;dbk189CreateFinished?:boolean;slug?:string;sku?:string} | null;
       inventory: {_id:string;_rev:string;storeId?:string} | null;
     }>(`{
       "product": *[_id == $productId][0]{_id,_rev,_type,name,price,wholesalePrice,wholesaleMinQuantity,
         "primaryCategory":primaryCategory._ref,dbk142CreateRequestId,"variantKeys":variants[]._key,
-        available,"slug":slug.current,sku},
+        available,ecommerceEnabled,posEnabled,dbk189Archived,dbk189Deleted,dbk189CreateFinished,"slug":slug.current,sku},
       "inventory": *[_id == $inventoryId][0]{_id,_rev,"storeId":defaultStore._ref}
     }`, {productId,inventoryId}, {cache:'no-store'}) : {product:null,inventory:null};
+    if (existing.product?.dbk189Deleted) return NextResponse.json({message:"This product was deleted. Start a fresh product form."},{status:410});
+    if (existing.product?.dbk189Archived === true || (existing.product?.dbk189CreateFinished !== true && existing.product?.available === false && existing.product.ecommerceEnabled === false && existing.product.posEnabled === false && (booleanValue(form.get("ecommerceEnabled"),true) || booleanValue(form.get("posEnabled"),true)))) {
+      return NextResponse.json({code:'DBK189_CREATE_ARCHIVED',message:'This product has been archived. Open its catalogue record to restore it, or start a fresh product form.'}, {status:409,headers:{'Cache-Control':'private, no-store'}});
+    }
     if (existing.product || existing.inventory) {
       if (!existing.product || !existing.inventory || existing.product._type !== 'product' ||
           existing.product.dbk142CreateRequestId !== createRequestId ||
@@ -284,8 +288,9 @@ export async function POST(request: Request) {
     const procurementCost = manager ? 0 : Math.max(0, numberValue(form.get("procurementCost")));
     const ecommerceEnabled = booleanValue(form.get("ecommerceEnabled"), true);
     const posEnabled = booleanValue(form.get("posEnabled"), true);
-    if (!ecommerceEnabled && !posEnabled) {
-      return productCreateInvalid('DBK143_CHANNEL_REQUIRED', 'Select at least one sales channel: E-commerce or POS.');
+    const requestedAvailable = booleanValue(form.get("available"), true);
+    if (!ecommerceEnabled && !posEnabled && requestedAvailable) {
+      return productCreateInvalid('DBK143_CHANNEL_REQUIRED', 'Select a sales channel to publish, or turn off Available in shop to save a draft.');
     }
     const compareAtPrice = numberValue(form.get("compareAtPrice"));
     const salePrice = numberValue(form.get("salePrice"));
@@ -315,6 +320,8 @@ export async function POST(request: Request) {
       procurementCost,
       ecommerceEnabled,
       posEnabled,
+      dbk189Archived: false,
+      ...(neonCreation ? { dbk189CreateFinished: false } : {}),
       ...(compareAtPrice > 0 ? { compareAtPrice } : {}),
       ...(rating >= 4 && rating <= 4.8 ? { rating } : {}),
       ...(reviewCount > 0 ? { reviewCount } : {}),
@@ -343,7 +350,7 @@ export async function POST(request: Request) {
       ...(saleStartAt ? { saleStartAt } : {}),
       ...(saleEndAt ? { saleEndAt } : {}),
       // Keep the catalogue item unavailable until its zero-stock registration is confirmed.
-      available: neonCreation ? false : booleanValue(form.get("available"), true),
+      available: neonCreation ? false : requestedAvailable,
       ...(neonCreation ? { dbk142CreateRequestId: createRequestId } : {}),
     };
 
@@ -383,14 +390,25 @@ export async function POST(request: Request) {
       }
       pendingProductId = productId;
       const saved = await serverClient.fetch<{
-        product: {_id:string;_rev:string;variantKeys?:string[];available?:boolean;slug?:string;sku?:string} | null;
+        product: {_id:string;_rev:string;variantKeys?:string[];available?:boolean;ecommerceEnabled?:boolean;posEnabled?:boolean;dbk189Archived?:boolean;dbk189Deleted?:boolean;dbk189CreateFinished?:boolean;slug?:string;sku?:string} | null;
         inventory: {_id:string;_rev:string} | null;
       }>(`{
-        "product": *[_id == $productId][0]{_id,_rev,"variantKeys":variants[]._key,available,"slug":slug.current,sku},
+        "product": *[_id == $productId][0]{_id,_rev,"variantKeys":variants[]._key,available,ecommerceEnabled,posEnabled,dbk189Archived,dbk189Deleted,dbk189CreateFinished,"slug":slug.current,sku},
         "inventory": *[_id == $inventoryId][0]{_id,_rev}
       }`, {productId,inventoryId}, {cache:'no-store'});
       if (!saved.product?._rev || !saved.inventory?._rev) {
         throw new Error('Catalogue creation not fully persisted; retry needed');
+      }
+      if (saved.product.dbk189Deleted) return NextResponse.json({message:"This product was deleted. Start a fresh product form."},{status:410});
+      if (saved.product.dbk189Archived === true || (saved.product.dbk189CreateFinished !== true && saved.product.available === false && saved.product.ecommerceEnabled === false && saved.product.posEnabled === false && (ecommerceEnabled || posEnabled))) {
+        return NextResponse.json({code:'DBK189_CREATE_ARCHIVED',message:'This product has been archived. It was not republished by this request.'}, {status:409,headers:{'Cache-Control':'private, no-store'}});
+      }
+      // A completed creation request is never allowed to re-register or publish
+      // a product later edited, unpublished or moved to another store.
+      if (saved.product.dbk189CreateFinished === true) return NextResponse.json({ok:true,productId,slug:saved.product.slug,sku:saved.product.sku},{status:200});
+      if ((saved.product.ecommerceEnabled !== undefined && saved.product.ecommerceEnabled !== ecommerceEnabled) ||
+          (saved.product.posEnabled !== undefined && saved.product.posEnabled !== posEnabled)) {
+        return NextResponse.json({code:'DBK142_CREATE_REQUEST_CONFLICT',message:'Sales channels changed while creating this product. Retry the original settings before editing the saved product.'},{status:409,headers:{'Cache-Control':'private, no-store'}});
       }
       // DBK144: The registration helper validates and normalizes variant IDs.
       // A non-variant product is represented in stock by the empty key ('').
@@ -401,9 +419,7 @@ export async function POST(request: Request) {
         productRevision:saved.product._rev,inventoryRevision:saved.inventory._rev,
       });
       // Reveal the product only after verifying that every stock identity exists.
-      if (booleanValue(form.get('available'),true) && !saved.product.available) {
-        await serverClient.patch(productId).ifRevisionId(saved.product._rev).set({available:true}).commit();
-      }
+      await serverClient.patch(productId).ifRevisionId(saved.product._rev).set({available:requestedAvailable,dbk189CreateFinished:true}).commit();
       pendingProductId = null;
       revalidatePath('/');
       revalidatePath('/shop');

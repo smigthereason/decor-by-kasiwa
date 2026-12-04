@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect } from "react";
 import { useMemo, useState } from "react";
 import { useSession } from "next-auth/react";
 import { ArrowUpRight, Boxes, ChevronDown, Plus, Search } from "lucide-react";
@@ -20,6 +21,9 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All");
   const [merchandisingFilter, setMerchandisingFilter] = useState("All");
+  const [deletedNotice,setDeletedNotice]=useState(false);
+  useEffect(()=>{if(new URLSearchParams(window.location.search).get("deleted")==="1"){setDeletedNotice(true);window.history.replaceState(null,"",window.location.pathname);}},[]);
+  const [archiveFilter, setArchiveFilter] = useState("Active");
 
   const products = data?.products || [];
   const categories = useMemo(
@@ -28,6 +32,9 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
   );
 
   const filteredProducts = products.filter((item) => {
+    if (archiveFilter === "Active" && (item.archived === true || item.draft === true)) return false;
+    if (archiveFilter === "Draft" && item.draft !== true) return false;
+    if (archiveFilter === "Archived" && item.archived !== true) return false;
     if (categoryFilter !== "All" && item.category !== categoryFilter) return false;
     if (merchandisingFilter === "Best sellers" && item.bestSeller !== true) return false;
     if (!searchTerm) return true;
@@ -77,14 +84,15 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
 
   return (
     <div className="min-h-full bg-[var(--paper-2)]">
+      {deletedNotice && <p role="status" className="mx-4 mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800">Product deleted. Associated live stock removed; sales history retained.</p>}
       <div className="border-b hairline bg-[var(--paper)] px-4 py-6 sm:px-6 lg:px-10">
         <p className="kicker text-[var(--muted)]">Products & inventory</p>
         <h1 className="mt-2 text-2xl font-medium tracking-[-0.04em] sm:text-3xl lg:text-4xl">
           Live product catalogue
         </h1>
         <div className="flex flex-wrap items-end justify-between gap-4"><p className="mt-3 max-w-2xl text-sm leading-relaxed text-[var(--muted)]">
-          Admin and Store Manager use the same live Sanity catalogue and can update stock, incoming inventory, reorder levels, prices and shop visibility.
-        </p>{(mode === "admin" || (mode === "store" && session?.user?.role === "MANAGER")) && <Link href={mode === "admin" ? "/admin/products/new" : "/store/products/new"} className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--brand-green)] px-5 text-[10px] font-semibold uppercase tracking-[0.08em] !text-soft-cream"><Plus size={14}/>Add product</Link>}</div>
+          Manage catalogue details, prices and shop visibility according to your role. Stock movements are managed in Inventory; archived products remain available for historical reference.
+        </p>{(mode === "admin" || (mode === "store" && (session?.user?.role === "MANAGER" || session?.user?.role === "STORE"))) && <Link href={mode === "admin" ? "/admin/products/new" : "/store/products/new"} className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[var(--brand-green)] px-5 text-[10px] font-semibold uppercase tracking-[0.08em] !text-soft-cream"><Plus size={14}/>Add product</Link>}</div>
       </div>
 
       <div className="border-b hairline bg-[var(--paper)] px-4 py-4 sm:px-6 lg:px-8">
@@ -119,6 +127,9 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
             </select>
             <ChevronDown size={15} className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
           </div>
+          <select aria-label="Catalogue status" value={archiveFilter} onChange={(event) => setArchiveFilter(event.target.value)} className="min-h-11 rounded-full border hairline bg-[var(--paper)] px-4 text-sm">
+            <option value="Active">Active products</option><option value="Draft">Draft / unpublished products</option><option value="Archived">Archived products</option><option value="All">All products</option>
+          </select>
           <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)] sm:ml-auto">{filteredProducts.length} products</span>
           <ExportButtons title="Product Catalogue" columns={hideProcurement ? [{key:"name",label:"Product"},{key:"sku",label:"SKU"},{key:"category",label:"Category"},{key:"location",label:"Location"},{key:"onHand",label:"On Hand"},{key:"reserved",label:"Reserved"},{key:"incoming",label:"Incoming"},{key:"retailPrice",label:"Retail Price (KES)"},{key:"available",label:"Shop Visible"}] : [{key:"name",label:"Product"},{key:"sku",label:"SKU"},{key:"category",label:"Category"},{key:"location",label:"Location"},{key:"onHand",label:"On Hand"},{key:"reserved",label:"Reserved"},{key:"incoming",label:"Incoming"},{key:"retailPrice",label:"Retail Price (KES)"},{key:"unitCost",label:"Procurement Cost (KES)"},{key:"available",label:"Shop Visible"}]} rows={filteredProducts.map((product)=>({name:product.name,sku:product.sku,category:product.category,location:product.location,onHand:product.onHand,reserved:product.reserved,incoming:product.incoming,retailPrice:product.retailPrice,...(!hideProcurement ? {unitCost:product.unitCost} : {}),available:product.available===false?"No":"Yes"}))}/>
         </div>

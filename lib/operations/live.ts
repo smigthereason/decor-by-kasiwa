@@ -30,7 +30,7 @@ type RawProduct = {
   name?: string;
   price?: number;
   initialStock?: number;
-  dbk151Pending?:string; dbk151VariantAllocated?:boolean;
+  dbk151Pending?:string; dbk151VariantAllocated?:boolean; dbk189Archived?:boolean;
   available?: boolean;
   bestSeller?: boolean;
   ecommerceEnabled?: boolean;
@@ -79,13 +79,13 @@ function safeString(value: unknown, fallback = "—") {
 
 export async function getLiveProducts(storeLocationId?: string): Promise<InventoryItem[]> {
   const rows = await serverClient.fetch<RawProduct[]>(
-    `*[_type == "product" && defined(slug.current)] | order(name asc) {
+    `*[_type == "product" && defined(slug.current) && dbk189Deleted != true] | order(name asc) {
       _id,
       name,
       sku,
       price,
       initialStock,
-      dbk151Pending,dbk151VariantAllocated,
+      dbk151Pending,dbk151VariantAllocated,dbk189Archived,
       available,
       bestSeller,
       ecommerceEnabled,
@@ -177,6 +177,8 @@ export async function getLiveProducts(storeLocationId?: string): Promise<Invento
       shortDescription: row.shortDescription || undefined,
       description: row.description || undefined,
       available: row.available !== false,
+      archived: row.dbk189Archived === true,
+      draft: row.dbk189Archived !== true && row.ecommerceEnabled === false && row.posEnabled === false && row.available === false,
       bestSeller: row.bestSeller === true,
       ecommerceEnabled: row.ecommerceEnabled !== false,
       posEnabled: row.posEnabled !== false,

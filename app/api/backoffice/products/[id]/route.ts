@@ -150,6 +150,7 @@ export async function GET(
       bestSeller,
       onSale,
       available,
+      dbk189Archived,dbk189Deleted,dbk189DeletedVariants,
       "inventory": *[_type == "inventoryRecord" && product._ref == ^._id][0]{
         _rev,
         location,
@@ -168,7 +169,7 @@ export async function GET(
     { cache: "no-store" },
   );
 
-  if (!product) return NextResponse.json({ message: "Product not found." }, { status: 404 });
+  if (!product || product.dbk189Deleted === true) return NextResponse.json({ message: "Product not found." }, { status: 404 });
   if (staff.role === "MANAGER") {
     if (!staff.storeLocationId || product.inventory?.defaultStoreId !== staff.storeLocationId) {
       return NextResponse.json({ message: "This product is not assigned to your store." }, { status: 403 });
@@ -185,7 +186,7 @@ export async function GET(
         id:variant._key || '',stockQuantity:Number(variant.stockQuantity || 0),
       })),
       locationBalances:product.inventory?.locationBalances || [],
-    },stockRows);
+    },stockRows,staff.role === "MANAGER" ? staff.storeLocationId : undefined);
     product.stockLocationIds = [...new Set(stockRows.map(row => row.location_id).filter(id => id !== "__UNALLOCATED__"))];
     // Expose only aggregate quantities from the authoritative ledger for the editor.
     product.nonVariantStock = stockRows.filter(row => row.variant_id === "").reduce(
@@ -214,7 +215,19 @@ export async function GET(
   if (staff.role === "MANAGER") {
     const { procurementCost: _cost, inventory, ...safe } = product;
     const { unitCost: _unitCost, ...safeInventory } = inventory || {};
-    return NextResponse.json({ product: { ...safe, inventory: inventory ? safeInventory : null }, stockAuthority: dbk69InventoryEnabled() ? "neon" : "sanity" });
+    const scope = staff.storeLocationId;
+    const locationBalances = (safeInventory.locationBalances || []).filter((balance: {storeId?:string;store?:{_ref?:string}}) => (balance.storeId || balance.store?._ref) === scope);
+    // In legacy mode the company-wide inventory fields are not safe to show to a branch Manager.
+    const balance = locationBalances[0];
+    const neon = dbk69InventoryEnabled() || dbk109LegacyInventoryWriteBlocked();
+    return NextResponse.json({ product: {
+      ...safe,
+      initialStock: neon ? safe.initialStock : Number(balance?.onHand || 0),
+      variants: neon ? safe.variants : (safe.variants || []).map((v: {_key?:string}) => ({...v,stockQuantity:Number(balance?.variants?.find((line: {variantId?:string}) => line.variantId === v._key)?.onHand || 0)})),
+      stockLocationIds: (safe.stockLocationIds || []).filter((id: string) => id === scope),
+      legacyStockLocations: [], nonVariantStock: undefined,
+      inventory: inventory ? {...safeInventory, locationBalances, reserved:undefined, incoming:neon ? safeInventory.incoming : Number(balance?.incoming || 0),location:safeInventory.defaultStoreName || "Assigned store"} : null,
+    }, stockAuthority: dbk69InventoryEnabled() ? "neon" : "sanity" });
   }
   return NextResponse.json({ product, stockAuthority: dbk69InventoryEnabled() ? "neon" : "sanity" });
 }
@@ -269,8 +282,16 @@ export async function PATCH(
     const neonInventory = dbk69InventoryEnabled();
     const allocationRequested = body.variantAllocation !== undefined;
     if (allocationRequested && (!neonInventory || staff.role !== 'ADMIN')) return NextResponse.json({message:'Only Admin may allocate company variant stock in Neon.'},{status:403});
-    const allocationState = neonInventory ? await serverClient.fetch<{_rev:string;dbk151Pending?:string;dbk151VariantAllocated?:boolean;available?:boolean;posEnabled?:boolean;ecommerceEnabled?:boolean;variants?:Array<{_key:string}>} | null>(
-      `*[_type=="product" && _id==$productId][0]{_rev,dbk151Pending,dbk151VariantAllocated,available,posEnabled,ecommerceEnabled,variants[]{_key}}`,{productId},{cache:'no-store'}) : null;
+    const allocationState = neonInventory ? await serverClient.fetch<{_rev:string;dbk151Pending?:string;dbk151VariantAllocated?:boolean;dbk189Archived?:boolean;dbk189Deleted?:boolean;dbk189DeletedVariants?:string[];dbk189CreateFinished?:boolean;available?:boolean;posEnabled?:boolean;ecommerceEnabled?:boolean;variants?:Array<{_key:string}>} | null>(
+      `*[_type=="product" && _id==$productId][0]{_rev,dbk151Pending,dbk151VariantAllocated,dbk189Archived,dbk189Deleted,dbk189DeletedVariants,dbk189CreateFinished,available,posEnabled,ecommerceEnabled,variants[]{_key}}`,{productId},{cache:'no-store'}) : null;
+    if (neonInventory && process.env.DBK189_DELETION_ENABLED === 'YES') {
+      const {dbk189DeletedScopes}=await import('@/lib/db/dbk189-catalogue-deletion');
+      const deleted=await dbk189DeletedScopes(productId);
+      if (deleted.includes('*')) return NextResponse.json({message:"Deleted products cannot be edited or restored."},{status:410});
+      if (deleted.some(v=>!allocationState?.dbk189DeletedVariants?.includes(v))) return NextResponse.json({message:"Finish the pending variant deletion before editing this product."},{status:409});
+    }
+    if (allocationState?.dbk189Deleted) return NextResponse.json({message:"Deleted products cannot be edited or restored."},{status:410});
+    if (allocationState?.dbk189CreateFinished === false) return NextResponse.json({code:"DBK189_CREATE_PENDING",message:"Product registration is incomplete. Finish the original creation request before editing."},{status:409});
     const existingPending = parsePending(allocationState?.dbk151Pending);
     if (existingPending) {
       if (!allocationRequested || staff.role!=='ADMIN') return NextResponse.json({message:'Variant allocation is pending. Admin must finish it before other product edits.'},{status:409});
@@ -322,7 +343,7 @@ export async function PATCH(
     } else if (staff.role !== "ADMIN") {
       const storeEditableFields = new Set([
         "name", "shortDescription", "description", "onHand", "reserved", "incoming", "reorderPoint",
-        "unitCost", "ecommerceEnabled", "posEnabled", "retailPrice", "location", "storeLocationId", "available", "bestSeller",
+        "unitCost", "procurementCost", "ecommerceEnabled", "posEnabled", "retailPrice", "location", "storeLocationId", "available", "bestSeller",
         // Store Manager may manage catalogue variants and their non-stock metadata.
         // Neon stock quantities remain write-protected above and in variant registration.
         "price", "wholesalePrice", "wholesaleMinQuantity", "compareAtPrice", "salePrice",
@@ -378,8 +399,18 @@ export async function PATCH(
     const posEnabled = booleanValue(body.posEnabled);
     if (ecommerceEnabled !== undefined) productPatch.ecommerceEnabled = ecommerceEnabled;
     if (posEnabled !== undefined) productPatch.posEnabled = posEnabled;
-    if (body.ecommerceEnabled !== undefined && body.posEnabled !== undefined && !ecommerceEnabled && !posEnabled) {
-      return NextResponse.json({ message: "Select at least one sales channel: E-commerce or POS." }, { status: 400 });
+    if (body.available !== undefined || body.ecommerceEnabled !== undefined || body.posEnabled !== undefined) {
+      const previousChannels = allocationState ?? await serverClient.fetch<{_rev:string; dbk189Archived?:boolean; available?:boolean; ecommerceEnabled?:boolean; posEnabled?:boolean} | null>(
+        `*[_type == "product" && _id == $productId][0]{_rev,dbk189Archived,available,ecommerceEnabled,posEnabled}`, { productId }, { cache: "no-store" });
+      const nextAvailable = productPatch.available ?? (previousChannels?.available !== false);
+      const nextEcommerce = ecommerceEnabled ?? (previousChannels?.ecommerceEnabled !== false);
+      const nextPos = posEnabled ?? (previousChannels?.posEnabled !== false);
+      if (nextAvailable && !nextEcommerce && !nextPos) return NextResponse.json({code:"DBK189_CHANNEL_REQUIRED",message:"Select a sales channel to publish, or turn off Available in shop to save unpublished."},{status:400});
+      if (allocationState?.dbk189DeletedVariants?.length && allocationState.variants?.every(v=>allocationState.dbk189DeletedVariants!.includes(v._key)) && body.variants===undefined && (nextAvailable||nextEcommerce||nextPos)) return NextResponse.json({message:"Add a new variant before publishing this product."},{status:409});
+      if (previousChannels?.dbk189Archived === true && (nextAvailable || nextEcommerce || nextPos)) {
+        if (body.productRevision !== previousChannels._rev || productPatch.available !== true || (ecommerceEnabled !== true && posEnabled !== true)) return NextResponse.json({code:"DBK189_RESTORE_REQUIRED",message:"Reload the archived product, enable visibility and at least one sales channel, and save to restore it."},{status:409});
+        productPatch.dbk189Archived = false;
+      }
     }
 
     const wholesaleFieldsProvided = body.wholesalePrice !== undefined || body.wholesaleMinQuantity !== undefined;
@@ -566,6 +597,7 @@ export async function PATCH(
         }
         // Registered identities remain forever, but an unused zero-stock identity
         // may be removed from sales without erasing past inventory/sales records.
+        if (variants.some(v=>v._key && allocationState?.dbk189DeletedVariants?.includes(v._key) && v.retired===false)) return NextResponse.json({message:"Deleted variants cannot be restored."},{status:409});
         const changingRetirement = variants.filter(v => v._key && existingKeys.includes(v._key) &&
           v.retired !== undefined && (v.retired === true) !== currentVariantRetired.get(v._key));
         if (changingRetirement.length && !["ADMIN", "STORE"].includes(staff.role)) {
@@ -582,7 +614,7 @@ export async function PATCH(
             }
           }
         }
-        if (variants.length > 0 && variants.every(v => v.retired === true ||
+        if ((booleanValue(body.available)!==false || booleanValue(body.ecommerceEnabled)!==false || booleanValue(body.posEnabled)!==false) && variants.length > 0 && variants.every(v => v.retired === true ||
           (v.retired === undefined && currentVariantRetired.get(v._key || '') === true))) {
           return NextResponse.json({message:'Keep at least one sellable variant. Disable the entire product if all variants are no longer sold.'},{status:409});
         }
@@ -761,7 +793,8 @@ export async function PATCH(
     let stockProductRevision: string | undefined = typeof managerProductRevision === "string"
       ? managerProductRevision
       : neonInventory && typeof body.productRevision === "string" && body.productRevision.trim()
-        ? body.productRevision : undefined;
+        ? body.productRevision : neonInventory && (body.available !== undefined || body.ecommerceEnabled !== undefined || body.posEnabled !== undefined)
+          ? allocationState?._rev : undefined;
     let stockInventoryRevision: string | undefined = neonMetadataInventoryRevision;
     let stockInventoryId: string | undefined = neonMetadataInventoryId;
     // Product quantities are company totals, while POS uses locationBalances. On an
