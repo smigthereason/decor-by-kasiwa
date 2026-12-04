@@ -71,6 +71,8 @@ test('Neon receipt and history show cumulative refunds, not a fake payment statu
   assert.match(read,/event_key/);
 });
 test('Neon reconciliation refuses partial order history rather than silently reporting totals',()=>{
-  assert.match(src('lib/db/dbk63-financial-neon.ts'),/rows\.length>=500/);
+  assert.match(src('lib/db/dbk63-financial-neon.ts'),/dbk62ListRealOrders\(\{storeId\}\)/);
+  assert.doesNotMatch(src('lib/db/dbk63-financial-neon.ts'),/rows\.length\s*>=\s*500/);
+  assert.match(src('lib/db/dbk62-pos-cutover.ts'),/dbk188HistoryPages/);
   assert.match(src('app/api/backoffice/pos/reconciliation/route.ts'),/status:503/);
 });

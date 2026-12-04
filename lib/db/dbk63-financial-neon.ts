@@ -84,11 +84,10 @@ export async function dbk63RecordManualRefund(input:{orderId?:string;receiptNumb
     restocked:result.restocked===true,replayed:result.replayed===true};
 }
 
-/** Bounded reconciliation: explicitly refuses incomplete history rather than silent totals. */
+/** Reuse the bounded DBK188 order pagination; never return partial manual ledger results. */
 export async function dbk63ListReconciliation(storeId?:string) {
   const { dbk62ListRealOrders } = await import('@/lib/db/dbk62-pos-cutover');
-  const rows=await dbk62ListRealOrders();
-  if (rows.length>=500) throw new Error('Neon POS payment history requires pagination before reconciliation');
+  const rows=await dbk62ListRealOrders({storeId});
   return rows.filter(o=>!storeId || o.store_id===storeId).flatMap(o=>{
     const history=mapDBK62History(o);
     return o.payments.map(p=>{
