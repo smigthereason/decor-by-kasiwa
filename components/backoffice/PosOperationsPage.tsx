@@ -50,7 +50,7 @@ export default function PosOperationsPage({ basePath }: { basePath: "/admin" | "
   const { data: session } = useSession();
   const role = session?.user?.role;
   const manager = role === "ADMIN" || role === "STORE" || role === "MANAGER";
-  const canViewReports = role === "ADMIN" || role === "STORE" || role === "MANAGER";
+  const canViewReports = role === "ADMIN" || role === "MANAGER";
   const salesStaff = role === "STORE_STAFF";
   const [storeLocations, setStoreLocations] = useState<StoreLocation[]>([]);
   const [assignedStoreId, setAssignedStoreId] = useState("");
@@ -124,6 +124,7 @@ export default function PosOperationsPage({ basePath }: { basePath: "/admin" | "
   const selectedStore = storeLocations.find((location) => location._id === storeFilter);
 
   const load = useCallback(async (target: Tab = tab) => {
+    if (target === "reports" && !canViewReports) return;
     setLoading(true); setMessage(null);
     const reportRequest=target==="reports"?++reportGeneration.current:0;
     if(target==="reports"){setReport(null);setReportError("");}
@@ -149,7 +150,12 @@ export default function PosOperationsPage({ basePath }: { basePath: "/admin" | "
                 : "/api/backoffice/pos/audit";
       const response = await fetch(url, { cache: "no-store" });
       const payload = await response.json().catch(()=>({}));
-      if (!response.ok) throw new Error(payload.message || `Unable to load POS operations (HTTP ${response.status}).`);
+      if (!response.ok) {
+        const generic = typeof payload.message !== "string" || !payload.message.trim() || /^error\s*\d{3}$/i.test(payload.message.trim());
+        throw new Error(generic && target === "history" && response.status === 503
+          ? "Sales history is temporarily unavailable. Refresh or contact support if this continues."
+          : generic ? `Unable to load POS operations (HTTP ${response.status}).` : payload.message);
+      }
       if (target === "history") { setOrders(payload.orders || []); setCashiers(payload.cashiers || []); }
       if (target === "reports" && reportRequest===reportGeneration.current) { if(!payload.report)throw Error("Report response missing."); setReport(payload.report); }
       if (target === "receivables") setReceivables(payload.receivables || []);
@@ -158,7 +164,7 @@ export default function PosOperationsPage({ basePath }: { basePath: "/admin" | "
       if (target === "audit") setAudit(payload.audit || []);
     } catch (cause) { const text=cause instanceof Error ? cause.message : "Unable to load POS operations."; if(target==="reports"){if(reportRequest===reportGeneration.current)setReportError(text);}else setMessage(text); }
     finally { if(target!=="reports"||reportRequest===reportGeneration.current)setLoading(false); }
-  }, [appliedHistory, appliedReportFrom, appliedReportTo, period, storeFilter, tab]);
+  }, [appliedHistory, appliedReportFrom, appliedReportTo, period, storeFilter, tab, canViewReports]);
 
   useEffect(() => {
     if (!canViewReports && tab === "reports") { setTab("history"); return; }
@@ -417,7 +423,7 @@ export default function PosOperationsPage({ basePath }: { basePath: "/admin" | "
       setReconciliationResults((current) => ({ ...current, [payment.reference]: result }));
       // Sales Staff cannot access Sales History or Reports; refresh only their scoped reconciliation records.
       if (salesStaff) await load("reconciliation");
-      else await Promise.all([load("reconciliation"), load("history"), load("reports")]);
+      else await Promise.all([load("reconciliation"), load("history"), ...(canViewReports ? [load("reports")] : [])]);
       // Refresh clears the page message; show the provider result after refreshing, even if a paid row disappears.
       setMessage(result.state === "paid"
         ? result.inventoryReviewRequired
@@ -547,7 +553,7 @@ export default function PosOperationsPage({ basePath }: { basePath: "/admin" | "
           <div className="hidden overflow-hidden rounded-2xl border hairline bg-[var(--paper)] md:block"><div className="overflow-x-auto"><table className="w-full min-w-[1080px] text-left text-xs"><thead className="bg-[var(--paper-2)] text-[10px] uppercase tracking-[0.06em] text-[var(--muted)]"><tr><th className="p-4">Sale</th><th className="p-4">Store</th><th className="p-4">Customer</th><th className="p-4">Channel</th><th className="p-4">Cashier</th><th className="p-4">Revenue</th><th className="p-4">Delivery</th><th className="p-4">Money In</th><th className="p-4">Status</th><th className="p-4">Actions</th></tr></thead><tbody className="divide-y hairline">{orders.map((order) => <tr key={order.id}><td className="p-4"><p className="font-semibold">{order.orderNumber}</p><p className="mt-1 text-[10px] text-[var(--muted)]">Receipt {order.receiptNumber}</p><p className="mt-1 text-[10px] text-[var(--muted)]">{order.soldAt ? new Date(order.soldAt).toLocaleString("en-KE", { timeZone: "Africa/Nairobi" }) : ""}</p></td><td className="p-4">{order.storeLocationName || "Company / online"}</td><td className="p-4"><p className="font-medium">{order.customerName}</p><p className="text-[10px] text-[var(--muted)]">{order.customerPhone}</p></td><td className="p-4">{order.salesChannel}<br/><span className="text-[10px] text-[var(--muted)]">{order.paymentChannel || "—"}</span></td><td className="p-4">{order.soldByName}</td><td className="p-4 font-semibold">{formatMoney(Math.max(0,order.subtotal-order.discountAmount))}</td><td className="p-4">{order.deliveryFee > 0 ? <><p>{formatMoney(order.deliveryFee)}</p><p className="text-[10px] text-[var(--muted)]">{order.deliveryLocation}</p></> : "—"}</td><td className="p-4 font-semibold">{formatMoney(order.total)}</td><td className="p-4"><span className={`rounded-full px-2.5 py-1 text-[9px] font-semibold uppercase ${statusClass(order.paymentStatus)}`}>{order.paymentStatus.replaceAll("_", " ")}</span>{order.refundedAmount > 0 && <p className="mt-2 text-[10px] text-blue-700">Refunded {formatMoney(order.refundedAmount)}</p>}{(order.pendingRefundAmount||0)>0 && <p className="mt-2 text-[10px] text-amber-700">Refund pending {formatMoney(order.pendingRefundAmount||0)}</p>}</td><td className="p-4"><div className="flex gap-2">{order.salesChannel==="WHATSAPP" ? <span className="text-xs">Stock: {order.stockState||"REVIEW_REQUIRED"}</span> : <Link href={`${basePath}/pos/receipt/${encodeURIComponent(order.id)}`} className="rounded-full border hairline px-3 py-2 text-[9px] font-semibold uppercase">Print receipt</Link>}{order.salesChannel!=="WHATSAPP" && manager && (!order.id.startsWith("dbk64.order.DBK64-") || role==="ADMIN" || role==="STORE") && !(order.pendingRefundAmount && order.pendingRefundAmount>0) && order.amountPaid - order.refundedAmount > 0 && <button type="button" onClick={() => openRefund(order)} className="inline-flex items-center gap-1 rounded-full border hairline px-3 py-2 text-[9px] font-semibold uppercase"><RotateCcw size={11}/> Return / Refund</button>}{(role==="ADMIN"||role==="STORE") && order.id.startsWith("dbk64.order.DBK64-") && (order.pendingRefundAmount||0)>0 && <button type="button" disabled={Boolean(onlineRefundReconciling)} onClick={()=>void reconcileOnlineRefund(order)} className="rounded-full border hairline px-3 py-2 text-[9px] font-semibold uppercase disabled:opacity-50">{onlineRefundReconciling===order.id?"Checking…":"Check refund status"}</button>}</div></td></tr>)}{orders.length === 0 && <tr><td colSpan={10} className="p-10 text-center text-[var(--muted)]">No sales match the selected filters.</td></tr>}</tbody></table></div></div>
         </div>}
 
-        {tab === "reports" && <div className="min-w-0 space-y-6" style={{WebkitTextSizeAdjust:"100%",textSizeAdjust:"100%"}}>
+        {canViewReports && tab === "reports" && <div className="min-w-0 space-y-6" style={{WebkitTextSizeAdjust:"100%",textSizeAdjust:"100%"}}>
           <div className="rounded-2xl border hairline bg-[var(--paper)] p-4 sm:p-5">
             <div className="flex flex-wrap items-end gap-3">
               <div className="flex flex-wrap gap-2">{(["day","week","month"] as const).map((value) => <button key={value} type="button" onClick={() => selectPresetPeriod(value)} className={`rounded-full px-4 py-2 text-[10px] font-semibold uppercase ${!appliedReportFrom && period === value ? "bg-[var(--brand-green)] !text-soft-cream" : "border hairline bg-[var(--paper)]"}`}>{value}</button>)}</div>

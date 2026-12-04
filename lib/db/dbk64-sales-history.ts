@@ -1,4 +1,5 @@
 import 'server-only';
+import { dbk188HistoryPages } from './dbk188-history-pages';
 import { dbk62GetProductionSql } from '@/lib/db/dbk62-pos-cutover';
 import { mapNeonOrder, type NeonOrderRow } from '@/lib/db/dbk65-online-fulfilment-core';
 import type { PosHistoryOrder, SalesHistoryFilters } from '@/lib/pos/operations';
@@ -17,15 +18,24 @@ export async function dbk64ReadPaidSalesHistory(filters: SalesHistoryFilters = {
   }
 
   const sql = dbk62GetProductionSql(); // pinned to the verified Production Neon host
-  const rows = await sql`SELECT o.order_id,o.order_number,o.reference,o.store_id,o.amount_minor,
+  type CursorRow = NeonOrderRow & { history_cursor_time:string };
+  const store = filters.storeId || null;
+  const start = filters.from ? `${filters.from}T00:00:00+03:00` : null;
+  const end = filters.to ? `${filters.to}T23:59:59.999999+03:00` : null;
+  const rows = await dbk188HistoryPages<CursorRow>(async (cursor,size) => await sql`SELECT o.order_id,o.order_number,o.reference,o.store_id,o.amount_minor,
        o.payment_status,o.stock_status,o.provider_transaction_id,o.created_at,o.updated_at,o.paid_at,o.snapshot,
+       coalesce(o.paid_at,o.created_at)::text AS history_cursor_time,
        f.status AS fulfilment_status,f.updated_at AS fulfilment_updated_at,
        f.dispatched_at,f.dispatched_by_name,f.delivered_at
     FROM public.dbk64_online_orders o
     LEFT JOIN public.dbk65_online_fulfilment f ON f.order_id=o.order_id
     WHERE o.payment_status='PAID'
-    ORDER BY coalesce(o.paid_at,o.created_at) DESC LIMIT 501`;
-  if (rows.length > 500) throw new Error('DBK64 paid sales exceed 500 rows; add pagination before continuing');
+    AND (${store}::text IS NULL OR o.store_id=${store})
+    AND (${start}::timestamptz IS NULL OR coalesce(o.paid_at,o.created_at)>=${start}::timestamptz)
+    AND (${end}::timestamptz IS NULL OR coalesce(o.paid_at,o.created_at)<=${end}::timestamptz)
+    AND (${cursor?.time ?? null}::timestamptz IS NULL OR (coalesce(o.paid_at,o.created_at),o.order_id)<(${cursor?.time ?? null}::timestamptz,${cursor?.id ?? null}::text))
+    ORDER BY coalesce(o.paid_at,o.created_at) DESC,o.order_id DESC LIMIT ${size}` as unknown as CursorRow[],
+    row => ({time:row.history_cursor_time,id:row.order_id}), 'online paid');
 
   const refundAmounts=dbk134Enabled()?await dbk134RefundHistoryAmounts(rows.map(r=>String(r.order_id))):new Map<string,{processed:number;pending:number}>();
   const lowerQuery = filters.query?.trim().toLowerCase();

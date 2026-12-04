@@ -8,7 +8,7 @@ import { dbk75NeonReportsRequested } from "@/lib/pos/dbk75-neon-report";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const staff = await getApiStaff(["ADMIN", "STORE", "MANAGER"]);
+  const staff = await getApiStaff(["ADMIN", "MANAGER"]);
   if (!staff.ok) return NextResponse.json({ message: "Unauthorized." }, { status: staff.status });
   // Do not produce a misleading Sanity-only report after inventory moves to Neon.
   if (dbk62CutoverRequested() && !dbk75NeonReportsRequested()) return NextResponse.json(

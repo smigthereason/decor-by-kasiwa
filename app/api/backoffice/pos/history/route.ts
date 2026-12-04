@@ -36,22 +36,27 @@ export async function GET(request: Request) {
     }
   }
 
+  let stage = 'whatsapp';
   try {
     if(channel==='WHATSAPP'){
       const orders=await readWhatsAppSales({cashier,query,from,to,storeId});
       return NextResponse.json({orders:orders.slice(0,Math.max(1,Math.min(500,Number.isFinite(limit)?limit:150))),cashiers:['Kasiwa']},{headers:{'Cache-Control':'private, no-store'}});
     }
+    stage = "legacy-history";
     const [orders, cashiers] = await Promise.all([
       listSalesHistory({ limit, channel: channel === "POS" || channel === "ONLINE" ? channel : undefined, cashier, query, from, to, storeId }),
       listSalesCashiers(storeId),
     ]);
     if (dbk62ReadEnabled()) {
+      stage = "manual-pos";
       const neonOrders = await dbk62ReadHistory({ limit:500,channel:channel === "POS" || channel === "ONLINE" ? channel : undefined,
         cashier,query,from,to,storeId });
+      stage = 'online-paid';
       const onlineOrders = channel === 'POS' ? [] : await dbk64ReadPaidSalesHistory({
         limit: 500, channel: channel === 'ONLINE' ? 'ONLINE' : undefined,
         cashier, query, from, to, storeId,
       });
+      stage = "daraja";
       const darajaOrders = dbk68ReadEnabled() && channel !== "ONLINE" ? await dbk68ListHistory() : [];
       const filteredDaraja = darajaOrders.filter(o =>
         (!storeId || o.storeLocationId===storeId) &&
@@ -61,7 +66,9 @@ export async function GET(request: Request) {
         (!to || o.soldAt <= `${to}T23:59:59+03:00`));
       // Prefer the authoritative Neon checkout projection when legacy Sanity has the same payment reference.
       const onlineReferences = new Set(onlineOrders.map(o => o.paymentReference).filter(Boolean));
+      stage = "whatsapp";
       const whatsapp=channel?[]:await readWhatsAppSales({cashier,query,from,to,storeId});
+      stage = "cross-source-validation";
       assertWhatsAppDisjoint(whatsapp,[...orders,...neonOrders,...filteredDaraja,...onlineOrders]);
       const combined = [
         ...whatsapp,
@@ -76,6 +83,18 @@ export async function GET(request: Request) {
     }
     return NextResponse.json({ orders, cashiers });
   } catch (cause) {
-    return NextResponse.json({ message: cause instanceof Error ? cause.message : "Unable to load sales history." }, { status: dbk62ReadEnabled() ? 503 : 400 });
+    const detail = cause instanceof Error ? cause.message : "";
+    const invalid = /^(Select both From and To dates|The sales history From date|Supply a valid start and end date|Invalid sales date interval)/.test(detail);
+    const reason = /exceeds \d+ (?:rows|records)|pagination required/i.test(detail) ? "HISTORY_RANGE_LIMIT"
+      : /DBK161_[A-Z_]+/.test(detail) ? (detail.match(/DBK161_[A-Z_]+/)?.[0] || "PAYMENT_REVIEW")
+      : /not enabled|disabled|identity mismatch|non-production|not configured/i.test(detail) ? "SOURCE_CONFIGURATION"
+      : /quota|plan_limit|compute.*(limit|suspend)|payment required/i.test(detail) ? "SOURCE_QUOTA_OR_BILLING"
+      : "SOURCE_READ_FAILED";
+    console.error("[DBK188] sales history unavailable", { stage, reason });
+    return NextResponse.json({ code: invalid ? "INVALID_HISTORY_RANGE" : reason,
+      message: invalid ? detail : reason === "HISTORY_RANGE_LIMIT"
+        ? "Sales history is too large for this range. Select a narrower date range. No incomplete history was returned."
+        : "Sales history is temporarily unavailable. No incomplete history was returned. Contact support with code " + reason + "." },
+      { status: invalid ? 400 : 503, headers: { "Cache-Control": "private, no-store" } });
   }
 }

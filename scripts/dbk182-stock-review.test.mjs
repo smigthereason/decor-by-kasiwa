@@ -22,14 +22,16 @@ test('inventory count is explicit on-demand and uses existing scoped read-only r
  assert.match(s,/onClick=\{\(\)=>void check\(\)\}/);
  assert.match(s,/URLSearchParams\(\{ period: "month", from, to \}\)/);
  assert.match(s,/if \(storeId\) query.set\("store", storeId\)/);
- assert.match(s,/Number.isSafeInteger\(payload.report\?\.stockReview\)/);
+ assert.match(s,/Number.isSafeInteger\(payload.stockReview\)/);
  assert.match(s,/No count has been inferred/);
  assert.match(s,/signal: controller.signal/);
  assert.doesNotMatch(s,/method:\s*["'](?:POST|PATCH|DELETE|PUT)/);
  const inventory=read('components/backoffice/InventoryManagementPage.tsx');
  assert.match(inventory,/canChangeStock && \(role !== "MANAGER" \|\| assignedStoreId\)/);
  assert.match(inventory,/storeId=\{role === "MANAGER" \? assignedStoreId/);
- const route=read('app/api/backoffice/pos/reports/route.ts');
+ const route=read('app/api/backoffice/inventory/stock-posting-review/route.ts');
+ assert.match(s,/inventory\/stock-posting-review/);
+ assert.match(route,/NextResponse.json\(\{ stockReview: count \}/);
  assert.match(route,/getApiStaff\(\["ADMIN", "STORE", "MANAGER"\]\)/);
  assert.match(route,/staff.role === "MANAGER" \? staff.storeLocationId/);
 });

@@ -29,10 +29,10 @@ export default function InventoryStockPostingReview({ storeId, storeName }: { st
     try {
       const query = new URLSearchParams({ period: "month", from, to });
       if (storeId) query.set("store", storeId);
-      const response = await fetch(`/api/backoffice/pos/reports?${query}`, { cache: "no-store", signal: controller.signal });
+      const response = await fetch(`/api/backoffice/inventory/stock-posting-review?${query}`, { cache: "no-store", signal: controller.signal });
       const payload = await response.json().catch(()=>({}));
-      if (!response.ok || !Number.isSafeInteger(payload.report?.stockReview) || payload.report.stockReview < 0) throw new Error("Stock posting review is unavailable. No count has been inferred.");
-      if (!controller.signal.aborted) setResult({ count: payload.report.stockReview, from, to });
+      if (!response.ok || !Number.isSafeInteger(payload.stockReview) || payload.stockReview < 0) throw new Error("Stock posting review is unavailable. No count has been inferred.");
+      if (!controller.signal.aborted) setResult({ count: payload.stockReview, from, to });
     } catch {
       if (!controller.signal.aborted) setError("Stock posting review is unavailable. No count has been inferred. Try again.");
     } finally {

@@ -73,3 +73,11 @@ test('create retail-only product with stale threshold and valid category/locatio
 test('creation rejects missing or fractional minimum when wholesale is enabled',async()=>{
   for(const wholesaleMinQuantity of ['',1,2.5]){const f=fixture();const r=await f.create({wholesalePrice:70,wholesaleMinQuantity});assert.equal(r.status,400);assert.equal((await r.json()).code,'DBK143_WHOLESALE_MINIMUM');assert.equal(f.writes.length,0);}
 });
+
+test('DBK188 Manager creates zero-stock product at assigned store; tampered requests and other roles remain blocked',async()=>{
+  const permitted=fixture({role:'MANAGER'});const response=await permitted.create({});assert.equal(response.status,201,JSON.stringify(await response.json()));
+  const inventory=permitted.writes.find(x=>x.create?._type==='inventoryRecord').create;assert.equal(inventory.defaultStore._ref,'store.main');assert.equal(inventory.locationBalances[0].onHand,0);
+  for(const [role,body,code] of [['MANAGER',{initialStock:5},'PRODUCT_STOCK_FIELDS_FORBIDDEN'],['MANAGER',{storeLocationId:'other'},'PRODUCT_STORE_SCOPE'],['STORE',{},'PRODUCT_ROLE_REQUIRED'],['STORE_STAFF',{},'PRODUCT_ROLE_REQUIRED']]){
+    const f=fixture({role});const r=await f.create(body);assert.equal(r.status,403);assert.equal((await r.json()).code,code);assert.equal(f.writes.length,0);
+  }
+});

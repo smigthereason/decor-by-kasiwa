@@ -1,5 +1,6 @@
 import 'server-only';
 import { neon } from '@neondatabase/serverless';
+import { dbk188HistoryPages } from './dbk188-history-pages';
 import { prepareDBK62ManualSale, type PosSaleInput, type PosSeller } from '@/lib/pos/server';
 import {
   isDbk62RealOrderId, mapDBK62History, mapDBK62Receipt, filterDBK62History,
@@ -50,11 +51,15 @@ export async function dbk62ReadRealOrder(id:string):Promise<RealNeonOrder|null> 
     WHERE o.order_id=${id} LIMIT 1`;
   return (rows[0] as unknown as RealNeonOrder)||null;
 }
-export async function dbk62ListRealOrders():Promise<RealNeonOrder[]> {
+export async function dbk62ListRealOrders(filters: {storeId?:string;from?:string;to?:string} = {}):Promise<RealNeonOrder[]> {
   const sql=dbk62GetProductionSql();
-  const rows=await sql`SELECT o.order_id,o.order_number,o.store_id,o.seller_id,o.subtotal_minor,
+  type CursorRow = RealNeonOrder & { history_cursor_time: string };
+  const start = filters.from ? `${filters.from}T00:00:00+03:00` : null;
+  const end = filters.to ? `${filters.to}T23:59:59.999999+03:00` : null;
+  const store = filters.storeId || null;
+  return dbk188HistoryPages<CursorRow>(async (cursor, size) => await sql`SELECT o.order_id,o.order_number,o.store_id,o.seller_id,o.subtotal_minor,
     o.discount_minor,o.delivery_minor,o.total_minor,o.collected_minor,o.balance_due_minor,
-    o.overpaid_minor,o.financial_status,o.created_at,s.display_snapshot,
+    o.overpaid_minor,o.financial_status,o.created_at,o.created_at::text AS history_cursor_time,s.display_snapshot,
     COALESCE((SELECT sum(r.refund_minor) FROM public.dbk63_pos_refunds r
       WHERE r.order_id=o.order_id),0) AS refunded_minor,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('product_id',l.product_id,'variant_id',l.variant_id,
@@ -65,13 +70,12 @@ export async function dbk62ListRealOrders():Promise<RealNeonOrder[]> {
       'event_key',p.event_key,'recorded_at',p.recorded_at) ORDER BY p.recorded_at)
       FROM public.dbk56_pos_payments p WHERE p.order_id=o.order_id),'[]'::jsonb) AS payments
     FROM public.dbk62_manual_sales s JOIN public.dbk56_pos_orders o ON o.order_id=s.order_id
-    ORDER BY o.created_at DESC LIMIT 501`;
-  // A partial financial history must never look like the complete ledger.
-  // Pagination is required before this operational source exceeds 500 rows.
-  if (rows.length > 500) {
-    throw new Error('DBK-76 manual POS history exceeds 500 records; pagination required before financial cutover');
-  }
-  return rows as unknown as RealNeonOrder[];
+    WHERE (${store}::text IS NULL OR o.store_id=${store})
+      AND (${start}::timestamptz IS NULL OR o.created_at>=${start}::timestamptz)
+      AND (${end}::timestamptz IS NULL OR o.created_at<=${end}::timestamptz)
+      AND (${cursor?.time ?? null}::timestamptz IS NULL OR (o.created_at,o.order_id)<(${cursor?.time ?? null}::timestamptz,${cursor?.id ?? null}::text))
+    ORDER BY o.created_at DESC,o.order_id DESC LIMIT ${size}` as unknown as CursorRow[],
+    row => ({ time: row.history_cursor_time, id: row.order_id }), 'manual POS');
 }
 export async function dbk62CreateRealManualSale(input:PosSaleInput,seller:PosSeller) {
   if (!dbk62CutoverRequested()) throw new Error('DBK-62 real POS writes are disabled');
@@ -96,8 +100,9 @@ export async function dbk62CreateRealManualSale(input:PosSaleInput,seller:PosSel
     displayText:'Manual payment recorded against the cashier-confirmed reference; not independently verified with Safaricom.',
   };
 }
-export async function dbk62ReadHistory(filters:Parameters<typeof filterDBK62History>[1]) {
-  return filterDBK62History((await dbk62ListRealOrders()).map(mapDBK62History),filters);
+export async function dbk62ReadHistory(filters:NonNullable<Parameters<typeof filterDBK62History>[1]> = {}) {
+  if (filters.channel === "ONLINE") return [];
+  return filterDBK62History((await dbk62ListRealOrders(filters)).map(mapDBK62History),filters);
 }
 export async function dbk62ReadReceipt(id:string) {
   const row=await dbk62ReadRealOrder(id);

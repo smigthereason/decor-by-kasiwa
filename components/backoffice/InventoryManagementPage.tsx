@@ -6,6 +6,7 @@ import { useSession } from "next-auth/react";
 import { ArrowDownToLine, ArrowUpRight, Boxes, ChevronDown, History, PackagePlus, Pencil, Search, Send } from "lucide-react";
 
 import ExportButtons from "@/components/backoffice/ExportButtons";
+import { dbk188BatchBalanceIssue } from "@/lib/inventory/dbk188-movement-validation";
 import InventoryStockPostingReview from "@/components/backoffice/InventoryStockPostingReview";
 import InventoryOverviewChart from "@/components/backoffice/InventoryOverviewChart";
 import LiveDataState from "@/components/backoffice/LiveDataState";
@@ -367,6 +368,9 @@ export default function InventoryManagementPage() {
   const projectedOnHand = action === "RECEIVE" && quantityIsValid ? storeOnHandBefore + enteredQuantity : storeOnHandBefore;
   const projectedIncoming = action === "PURCHASE" && quantityIsValid ? storeIncomingBefore + enteredQuantity : action === "RECEIVE" && enteredQuantity > 0 && quantityIsValid ? storeIncomingBefore - enteredQuantity : storeIncomingBefore;
   const invalidReduction = stockReduction && quantityIsValid && storeOnHandBefore + enteredQuantity < 0;
+  const batchLocation = action === "TRANSFER" ? sourceStoreId : destinationStoreId;
+  const batchBalanceIssue = batchMode && selectedProductRaw && validBatch
+    ? dbk188BatchBalanceIssue(action, selectedProductRaw.variants || [], batchEntries, balanceFor(selectedProductRaw, batchLocation)?.variants, batchLocation) : null;
   const movementBlocker = !selectedProductId ? "Select a product first."
     : batchMode && !validBatch ? "Enter a positive whole-number quantity for each variant you want to update."
     : !batchMode && !quantityIsValid ? "Enter a whole-number quantity greater than zero."
@@ -376,7 +380,7 @@ export default function InventoryManagementPage() {
     : stockReduction && note.trim().length < 5 ? "Enter a reason for the reduction (at least 5 characters) to enable Reduce stock."
     : note.length > 500 ? "The note cannot exceed 500 characters."
     : action === "TRANSFER" && (!sourceStoreId || sourceStoreId === destinationStoreId) ? "Select a different source store."
-    : null;
+    : batchBalanceIssue;
   const selectedSourceBalance = selectedProductRaw && sourceStoreId && sourceStoreId !== UNALLOCATED ? balanceFor(selectedProductRaw, sourceStoreId) : undefined;
   const unallocated = Math.max(0, Number(selectedProductRaw?.unallocatedOnHand || 0));
 
@@ -401,7 +405,7 @@ export default function InventoryManagementPage() {
             // reuse the original IDs; never issue a second batch automatically.
             if (!pending.uncertain && [400,403,404,409].includes(response.status)) setBatchPending(null);
             else setBatchPending({...pending,uncertain:true});
-            setMessage(`${payload?.message || 'Unable to confirm the batch.'}${!pending.uncertain && [400,403,404,409].includes(response.status)?'':' Retry this same batch; do not create a replacement until stock history is checked.'}`);
+            setMessage(`${response.status === 409 && /^(?:error\s*409)?$/i.test(payload?.message || '') ? 'Stock movement rejected. Refresh balances and verify that the source has enough on-hand stock (or that the destination has enough incoming stock for a receipt).' : (payload?.message || 'Unable to confirm the batch.')}${!pending.uncertain && [400,403,404,409].includes(response.status)?'':' Retry this same batch; do not create a replacement until stock history is checked.'}`);
             return;
           }
           setBatchPending(null);
@@ -515,7 +519,7 @@ export default function InventoryManagementPage() {
             {batchMode && <div className="grid min-w-0 gap-2 text-xs font-semibold lg:col-span-12">
               <label htmlFor="inventory-batch-search">Find variants</label>
               <input id="inventory-batch-search" type="search" value={variantSearch} onChange={event=>setVariantSearch(event.target.value)} placeholder="Search colour, size or SKU" className="min-h-10 rounded-xl border hairline bg-white px-3 font-normal" />
-              <p className="font-normal text-[var(--muted)]">Enter quantities for the variants you want to update. Leave the other fields blank. All selected rows save together.</p>
+              <p className="font-normal text-[var(--muted)]">Enter quantities for the variants you want to update. Leave the other fields blank. All selected rows save together. {action === "TRANSFER" ? "Only on-hand stock can be transferred. Receive incoming stock first." : action === "RECEIVE" ? "Receiving converts incoming units to on-hand stock." : "Purchases add incoming units only."}</p>
               <div className="max-h-96 overflow-auto rounded-xl border hairline"><table className="w-full text-left"><thead><tr><th className="p-3">Variant</th><th className="p-3">On hand</th><th className="p-3">Incoming</th><th className="p-3">Quantity</th></tr></thead><tbody>{visibleVariants.map(variant=>{
                 const location=action==='TRANSFER'?sourceStoreId:destinationStoreId;
                 const balance=selectedProductRaw && location ? balanceFor(selectedProductRaw,location)?.variants?.find(v=>v.variantId===variant.id):undefined;

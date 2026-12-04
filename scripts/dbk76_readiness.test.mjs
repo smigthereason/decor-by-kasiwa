@@ -37,10 +37,12 @@ test('history record limits are treated as incomplete',()=>{
   assert.match(assessDBK76(state).blockers.join(' '),/M-Pesa history/);
 });
 import {readFileSync} from 'node:fs';
-test('manual POS history fetch checks for rows beyond the hard cap',()=>{
+test('manual POS history uses bounded keyset pagination instead of the old 500-row cap',()=>{
   const source=readFileSync(new URL('../lib/db/dbk62-pos-cutover.ts',import.meta.url),'utf8');
-  assert.match(source,/ORDER BY o\.created_at DESC LIMIT 501/);
-  assert.match(source,/rows\.length > 500/);
+  assert.match(source,/ORDER BY o\.created_at DESC,o\.order_id DESC LIMIT \$\{size\}/);
+  assert.match(source,/dbk188HistoryPages<CursorRow>/);
+  const paging=readFileSync(new URL('../lib/db/dbk188-history-pages.ts',import.meta.url),'utf8');
+  assert.match(paging,/rows.length \+ page.length > maxRows/);
 });
 test('Daraja history fetch checks for rows beyond the hard cap',()=>{
   const source=readFileSync(new URL('../lib/db/dbk68-daraja-neon.ts',import.meta.url),'utf8');

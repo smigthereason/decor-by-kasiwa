@@ -124,7 +124,7 @@ async function readApiResponse<T extends Record<string, unknown>>(response: Resp
   } as T & { message?: string };
 }
 
-export default function ProductCreatePage({ productId, mode = "admin" }: { productId?: string; mode?: "admin" | "manager" }) {
+export default function ProductCreatePage({ productId, mode = "admin", assignedStoreId }: { productId?: string; mode?: "admin" | "manager"; assignedStoreId?: string }) {
   const router = useRouter();
   const { data: session } = useSession();
   const canRemoveImages = session?.user?.role === "ADMIN" || session?.user?.role === "STORE";
@@ -344,6 +344,12 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
       }
     }
     const form = new FormData(event.currentTarget);
+    if (managerMode && !isEditing) {
+      // Read-only controls are still submitted by browsers. Never send inventory
+      // fields that the manager create endpoint deliberately forbids.
+      for (const key of ["onHand", "initialStock", "incoming", "reserved", "reorderPoint", "unitCost", "procurementCost"]) form.delete(key);
+      if (assignedStoreId) form.set("storeLocationId", assignedStoreId);
+    }
     if (!isEditing) {
       if (!createRequestIdRef.current) createRequestIdRef.current = crypto.randomUUID();
       form.set('createRequestId', createRequestIdRef.current);
@@ -557,8 +563,10 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
           ? (isEditing ? 'Product changes were rejected. If you are adding variants to existing stock, reconcile the stock first. For non-variant edits, use Save catalogue changes only. Otherwise reload and retry.' : 'A product conflict was detected. Check existing products before retrying.')
           : response.status === 400
             ? 'The server rejected this product save (HTTP 400) without a specific validation message. Your changes are still in the editor. Contact support with the product ID and error code from the browser console.'
-            : `Unable to ${isEditing ? "update" : "create"} product (${response.status}).`;
-        const generic = !payload.message || /^(?:error\s*40[09]|bad request|request failed)$/i.test(payload.message.trim());
+            : response.status === 403
+              ? "Your account is not authorised to save this product. Check your role and assigned store with Admin. Your draft is still here."
+              : `Unable to ${isEditing ? "update" : "create"} product (${response.status}).`;
+        const generic = !payload.message || /^(?:error\s*40[039]|bad request|request failed)$/i.test(payload.message.trim());
         // Diagnostic codes remain in the browser console, not the customer-facing message.
         console.warn('[Product save rejected]', {status:response.status, code:payload.code || 'UNSPECIFIED', productId});
         throw new Error(generic ? fallback : payload.message);
@@ -683,8 +691,9 @@ export default function ProductCreatePage({ productId, mode = "admin" }: { produ
               ) : (
               <Field label={!isEditing && neonInventory ? "Inventory location *" : "Inventory location"} hint={!isEditing && neonInventory ? "Required for new products. Starting stock is zero; add stock through Inventory after saving." : "Default assignment; stock balances are still tracked per location"} className="sm:col-span-2 lg:col-span-1 xl:col-span-2">
                 <div className="relative">
-                  <select name="storeLocationId" defaultValue={inventory?.defaultStoreId || ""} disabled={managerMode} required={!isEditing && !managerMode && neonInventory} className="min-h-11 w-full appearance-none rounded-lg border bg-[var(--paper)] pl-4 pr-11 text-sm">
+                  <select name="storeLocationId" value={assignedStoreId} defaultValue={assignedStoreId ? undefined : inventory?.defaultStoreId || ""} disabled={managerMode} required={!isEditing && !managerMode && neonInventory} className="min-h-11 w-full appearance-none rounded-lg border bg-[var(--paper)] pl-4 pr-11 text-sm">
                     <option value="">{!isEditing && neonInventory ? "Select an inventory location" : "Unassigned (default)"}</option>
+                    {assignedStoreId && !options.storeLocations.some(location => location._id === assignedStoreId) && <option value={assignedStoreId}>Assigned store (not in active locations)</option>}
                     {inventory?.defaultStoreId && !options.storeLocations.some(location => location._id === inventory.defaultStoreId) && <option value={inventory.defaultStoreId}>{inventory.defaultStoreName || "Existing default store"} (not in active locations)</option>}
                     {options.storeLocations.map((location) => <option key={location._id} value={location._id}>{location.name}{location.locationType ? ` · ${location.locationType === "MAIN" ? "Main" : "Branch"}` : ""}{location.code ? ` · ${location.code}` : ""}</option>)}
                   </select>

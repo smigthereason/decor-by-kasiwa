@@ -101,9 +101,14 @@ async function uniqueSlug(name: string) {
   return exists ? `${base}-${randomUUID().slice(0, 6).toLowerCase()}` : base;
 }
 
+function productAccessDenied(status: 401 | 403, code = "PRODUCT_ROLE_REQUIRED", message?: string) {
+  console.warn("[DBK188] product access rejected", { status, code });
+  return NextResponse.json({ code, message: message || (status === 401 ? "Sign in to manage products." : "Only Admin or a Manager assigned to a store may create products.") }, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
 export async function GET() {
   const staff = await getApiStaff(["ADMIN", "MANAGER"]);
-  if (!staff.ok) return NextResponse.json({ message: "Access denied." }, { status: staff.status });
+  if (!staff.ok) return productAccessDenied(staff.status);
 
   const [categories, collections, spaces, styles, products, storeLocations] = await Promise.all([
     serverClient.fetch<ReferenceOption[]>(`*[_type == "category"] | order(title asc){_id,title,"slug":slug.current}`, {}, { cache: "no-store" }),
@@ -127,7 +132,7 @@ export async function POST(request: Request) {
   }
 
   const staff = await getApiStaff(["ADMIN", "MANAGER"]);
-  if (!staff.ok) return NextResponse.json({ message: "Access denied." }, { status: staff.status });
+  if (!staff.ok) return productAccessDenied(staff.status);
   // Fail closed if legacy inventory is blocked but the live inventory backend is not available.
   if (!dbk69InventoryEnabled() && dbk109LegacyInventoryWriteBlocked()) {
     return NextResponse.json({code:'DBK142_INVENTORY_UNAVAILABLE',
@@ -144,10 +149,10 @@ export async function POST(request: Request) {
       return productCreateInvalid('DBK143_EXPIRED_FORM', 'Product form expired. Refresh and try again.');
     }
     if (manager && !staff.storeLocationId) {
-      return NextResponse.json({ message: "Manager must be assigned to a store before creating products." }, { status: 403 });
+      return productAccessDenied(403, "PRODUCT_STORE_REQUIRED", "Manager must be assigned to a store before creating products.");
     }
     if (manager && ["onHand", "initialStock", "incoming", "reserved", "reorderPoint", "unitCost", "procurementCost"].some(field => form.has(field))) {
-      return NextResponse.json({ message: "Managers cannot edit stock quantities or production costs." }, { status: 403 });
+      return productAccessDenied(403, "PRODUCT_STOCK_FIELDS_FORBIDDEN", "Managers cannot edit stock quantities or production costs. Reopen the Manager product form.");
     }
     const name = cleanProductName(form.get("name"));
     const price = numberValue(form.get("price"));
@@ -170,7 +175,7 @@ export async function POST(request: Request) {
     if (!categoryExists) return productCreateInvalid('DBK181_PRIMARY_CATEGORY_INVALID', 'Select an existing primary category.');
 
     if (manager && form.has("storeLocationId") && clean(form.get("storeLocationId")) && clean(form.get("storeLocationId")) !== staff.storeLocationId) {
-      return NextResponse.json({ message: "Managers can only create products at their assigned store." }, { status: 403 });
+      return productAccessDenied(403, "PRODUCT_STORE_SCOPE", "Managers can only create products at their assigned store.");
     }
     const storeLocationId = manager ? staff.storeLocationId! : clean(form.get("storeLocationId"));
     const selectedLocation = storeLocationId
@@ -244,7 +249,7 @@ export async function POST(request: Request) {
       const variant = variants[index];
       const image = existing.product ? undefined : await uploadImage(form.get(`variantImage-${index}`) instanceof File ? form.get(`variantImage-${index}`) as File : null);
       if (manager && variant.stockQuantity !== undefined && variant.stockQuantity !== null) {
-        return NextResponse.json({ message: "Managers cannot set variant stock quantities." }, { status: 403 });
+        return productAccessDenied(403, "PRODUCT_VARIANT_STOCK_FORBIDDEN", "Managers cannot set variant stock quantities.");
       }
       variantDocuments.push({
         _key: randomUUID().slice(0, 12),
