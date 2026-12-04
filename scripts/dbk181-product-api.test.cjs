@@ -85,7 +85,7 @@ test('DBK188 Manager creates zero-stock product at assigned store; tampered requ
 });
 
 
-test('DBK189 archived edits preserve status, restore explicitly; drafts can be saved without sales channels',async()=>{
+test('DBK191 archived edits preserve status and restore explicitly; active products cannot become drafts',async()=>{
   const hidden={available:false,ecommerceEnabled:false,posEnabled:false};
   const archived={...hidden,dbk189Archived:true};
   const f=fixture({currentProduct:archived});
@@ -93,12 +93,35 @@ test('DBK189 archived edits preserve status, restore explicitly; drafts can be s
   assert.equal(r.status,200,JSON.stringify(await r.json()));assert.equal(f.writes[0].rev,'rev-1');assert.equal(f.writes[0].set.available,false);assert.equal(f.writes[0].set.dbk189Archived,undefined);
   const restore=fixture({currentProduct:archived});assert.equal((await restore.edit({available:true,ecommerceEnabled:true,posEnabled:false,productRevision:'rev-1'})).status,200);assert.equal(restore.writes[0].set.dbk189Archived,false);
   const stale=fixture({currentProduct:archived});assert.equal((await stale.edit({available:true,ecommerceEnabled:true,posEnabled:false,productRevision:'stale'})).status,409);assert.equal(stale.writes.length,0);
-  const draft=fixture();assert.equal((await draft.edit({...hidden,productRevision:'rev-1'})).status,200);assert.equal(draft.writes[0].set.dbk189Archived,undefined);
+  const active=fixture();const disabled=await active.edit({...hidden,productRevision:'rev-1'});assert.equal(disabled.status,400);assert.equal((await disabled.json()).code,'DBK191_ACTIVE_REQUIRED');assert.equal(active.writes.length,0);
   const invalid=fixture();const res=await invalid.edit({...hidden,available:true});assert.equal(res.status,400);assert.equal((await res.json()).code,'DBK189_CHANNEL_REQUIRED');assert.equal(invalid.writes.length,0);
 });
-test('all management roles can create unpublished zero-stock drafts, staff cannot',async()=>{
-  for(const role of ['ADMIN','STORE','MANAGER']) {const f=fixture({role});const r=await f.create({available:false,ecommerceEnabled:false,posEnabled:false});assert.equal(r.status,201,JSON.stringify(await r.json()));const product=f.writes.find(x=>x.create?._type==='product').create;assert.equal(product.dbk189Archived,false);assert.equal(product.available,false);assert.equal(product.initialStock,0);assert.equal(f.writes.at(-1).set.dbk189CreateFinished,true);assert.equal(f.writes.at(-1).set.available,false);}
-  const denied=fixture({role:'STORE_STAFF'});assert.equal((await denied.create({available:false,ecommerceEnabled:false,posEnabled:false})).status,403);
+test('DBK191 all management roles create active zero-stock products; disabled creation and unauthorised staff are rejected',async()=>{
+  for(const role of ['ADMIN','STORE','MANAGER']) {
+    for(const [ecommerceEnabled,posEnabled] of [[true,true],[true,false],[false,true]]) {
+      const f=fixture({role});const r=await f.create({available:true,ecommerceEnabled,posEnabled});assert.equal(r.status,201,JSON.stringify(await r.json()));
+      const product=f.writes.find(x=>x.create?._type==='product').create;assert.equal(product.dbk189Archived,false);assert.equal(product.available,false);assert.equal(product.initialStock,0);assert.equal(product.ecommerceEnabled,ecommerceEnabled);assert.equal(product.posEnabled,posEnabled);assert.equal(f.writes.at(-1).set.dbk189CreateFinished,true);assert.equal(f.writes.at(-1).set.available,true);
+    }
+    for(const [body,code] of [[{available:false,ecommerceEnabled:false,posEnabled:false},'DBK143_CHANNEL_REQUIRED'],[{available:false},'DBK191_ACTIVE_REQUIRED'],[{available:true,ecommerceEnabled:false,posEnabled:false},'DBK143_CHANNEL_REQUIRED']]) {
+      const f=fixture({role});const r=await f.create(body);assert.equal(r.status,400);assert.equal((await r.json()).code,code);assert.equal(f.writes.length,0);
+    }
+  }
+  const denied=fixture({role:'STORE_STAFF'});assert.equal((await denied.create({})).status,403);
+});
+test('DBK191 active channel changes work but disabling the last channel or sales is rejected',async()=>{
+  for(const role of ['ADMIN','STORE','MANAGER']) {
+    const currentProduct={available:true,ecommerceEnabled:true,posEnabled:false};
+    for(const body of [{ecommerceEnabled:false},{available:false},{available:false,ecommerceEnabled:false,posEnabled:false}]){const f=fixture({role,currentProduct});assert.equal((await f.edit(body)).status,400);assert.equal(f.writes.length,0);}
+    const f=fixture({role,currentProduct});assert.equal((await f.edit({ecommerceEnabled:false,posEnabled:true})).status,200);assert.equal(f.writes[0].set.posEnabled,true);
+  }
+});
+test('DBK191 existing disabled catalogue records can be edited without publishing and enabled explicitly',async()=>{
+  const hidden={available:false,ecommerceEnabled:false,posEnabled:false,dbk189Archived:false};
+  for(const role of ['ADMIN','STORE','MANAGER']){
+    const f=fixture({role,currentProduct:hidden});assert.equal((await f.edit({available:false,ecommerceEnabled:false,posEnabled:false,name:'Existing disabled',productRevision:'rev-1'})).status,200);assert.equal(f.writes[0].set.available,false);assert.equal(f.writes[0].set.dbk189Archived,undefined);
+    const partial=fixture({role,currentProduct:hidden});assert.equal((await partial.edit({posEnabled:true})).status,400);assert.equal(partial.writes.length,0);
+    const enabled=fixture({role,currentProduct:hidden});assert.equal((await enabled.edit({available:true,posEnabled:true,productRevision:'rev-1'})).status,200);assert.equal(enabled.writes[0].set.available,true);
+  }
 });
 test('DBK189 delayed create retry cannot republish an archived product',async()=>{
   const archived={available:false,ecommerceEnabled:false,posEnabled:false};
@@ -107,7 +130,7 @@ test('DBK189 delayed create retry cannot republish an archived product',async()=
   const g=fixture({savedDraft:{product:{_rev:'r2',...archived},inventory:{_rev:'i'}}});const race=await g.create({});assert.equal(race.status,409);assert.equal((await race.json()).code,'DBK189_CREATE_ARCHIVED');assert.ok(g.writes.every(x=>x.create));
 });
 
-test('completed draft create retry cannot publish or register stock again',async()=>{
+test('completed legacy disabled create retry cannot publish or register stock again',async()=>{
   const f=fixture({savedDraft:{product:{_rev:'r2',available:false,ecommerceEnabled:false,posEnabled:false,dbk189Archived:false,dbk189CreateFinished:true},inventory:{_rev:'i'}}});
   const r=await f.create({});assert.equal(r.status,200);assert.ok(f.writes.every(x=>x.create));
 });

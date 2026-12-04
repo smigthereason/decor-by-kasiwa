@@ -464,8 +464,16 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
     }
     form.set("galleryExisting", JSON.stringify(existingGallery.map((image) => ({ key: image._key, assetRef: image.assetRef }))));
 
-    if (!salesChannels.ecommerce && !salesChannels.pos && visibility.available) {
-      setMessage("Select a sales channel to publish, or turn off Available in shop to save a draft.");
+    const unchangedDisabled = isEditing && product?.available === false && !visibility.available &&
+      salesChannels.ecommerce === (product.ecommerceEnabled !== false) &&
+      salesChannels.pos === (product.posEnabled !== false);
+    if (!salesChannels.ecommerce && !salesChannels.pos && !unchangedDisabled) {
+      setMessage("Select at least one sales channel: E-commerce or POS. Use Archive to remove a product from sales.");
+      setSaving(false);
+      return;
+    }
+    if (!visibility.available && !unchangedDisabled) {
+      setMessage("Enable sales and select at least one sales channel, or keep the existing disabled settings.");
       setSaving(false);
       return;
     }
@@ -577,7 +585,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
           : response.status === 400
             ? 'The server rejected this product save (HTTP 400) without a specific validation message. Your changes are still in the editor. Contact support with the product ID and error code from the browser console.'
             : response.status === 403
-              ? "Your account is not authorised to save this product. Check your role and assigned store with Admin. Your draft is still here."
+              ? "Your account is not authorised to save this product. Check your role and assigned store with Admin. Your entered details are still here."
               : `Unable to ${isEditing ? "update" : "create"} product (${response.status}).`;
         const generic = !payload.message || /^(?:error\s*40[039]|bad request|request failed)$/i.test(payload.message.trim());
         // Diagnostic codes remain in the browser console, not the customer-facing message.
@@ -729,8 +737,9 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
           </Card>
 
           <Card title="Sales channels">
-            <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Choose where this product can be sold. Keep both enabled to sell it online and at the POS.</p>
-            {isEditing && product?.dbk189Archived === true && !product.dbk151Pending && <p className="mb-4 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-xs">Archived from active sales. You can save catalogue edits with both channels off. To restore sales, enable the intended channels and visibility, then save.</p>}
+            <p className="mb-4 text-xs leading-5 text-[var(--muted)]">Choose at least one sales channel. Keep both enabled to sell online and at the POS. Use Archive to remove a product from all sales channels.</p>
+            {isEditing && product?.dbk189Archived === true && !product.dbk151Pending && <p className="mb-4 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-xs">Archived from active sales. You can save catalogue edits with both channels off. To restore sales, select the intended channels and Enable sales below, then save.</p>}
+            {isEditing && product?.available === false && !product.dbk189Archived && !product.dbk151Pending && <p className="mb-4 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-xs">Sales are currently disabled for this product. To enable sales, select a channel and Enable sales below, then save. Existing settings are retained unless you explicitly enable sales.</p>}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
               <ChannelToggle label="E-commerce" description="Customer-facing online shop" checked={salesChannels.ecommerce} onChange={(checked) => setSalesChannels((current) => ({ ...current, ecommerce: checked }))} />
               <ChannelToggle label="Point of Sale" description="Admin/store POS only" checked={salesChannels.pos} onChange={(checked) => setSalesChannels((current) => ({ ...current, pos: checked }))} />
@@ -740,7 +749,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
           <Card title="Visibility">
             <p className="mb-4 rounded-xl border hairline bg-[var(--paper-2)] p-3 text-[11px] leading-5 text-[var(--muted)]">Pricing order: <strong className="text-[var(--ink)]">Compare-at price</strong> is the original/reference price and must be above <strong className="text-[var(--ink)]">Retail price</strong>. When <strong className="text-[var(--ink)]">On sale</strong> is enabled, <strong className="text-[var(--ink)]">Sale price</strong> must be below Retail price. The storefront and POS calculate and display the saving percentage automatically.</p>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-              <VisibilityToggle label="Available in shop" checked={visibility.available} onChange={(checked)=>setVisibility((current)=>({...current,available:checked}))}/>
+              {isEditing && product?.available === false && <VisibilityToggle label="Enable sales" checked={visibility.available} onChange={(checked)=>setVisibility((current)=>({...current,available:checked}))}/>}
               <VisibilityToggle label="Featured" checked={visibility.featured} onChange={(checked)=>setVisibility((current)=>({...current,featured:checked}))}/>
               <VisibilityToggle label="New arrival" checked={visibility.newArrival} onChange={(checked)=>setVisibility((current)=>({...current,newArrival:checked}))}/>
               <VisibilityToggle label="Best seller" checked={visibility.bestSeller} onChange={(checked)=>setVisibility((current)=>({...current,bestSeller:checked}))}/>
@@ -764,7 +773,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
               <p className="text-[var(--muted)]">{managerMode ? 'Enter the physical quantity of each colour or size at your assigned branch.' : 'Enter the physical quantity of each colour or size at every store.'} Quantities must match the current stock exactly. Nothing is transferred between stores.</p>
               {product?.dbk151Pending && <p role="status" className="rounded-xl bg-amber-50 p-3 text-amber-900">A conversion is pending. Sales are paused for this product. Reload after any failed attempt, then finish allocation. Other edits are not saved during resume.</p>}
               {!canAllocate && <p role="alert" className="text-red-700">{allocationRestriction}</p>}
-              {!product?.dbk151AllocationCommitted && legacyLocations.some(l=>l.incoming>0) && <p role="alert" className="text-red-700">Receive or reconcile incoming stock first in <Link href={storeMode ? "/store/inventory" : "/admin/inventory"} className="underline font-semibold">Inventory</Link>, then reload this product. Existing purchase identities must be preserved.</p>}
+              {!product?.dbk151AllocationCommitted && legacyLocations.some(l=>l.incoming>0) && <p role="alert" className="text-red-700">Stock allocation is blocked by {legacyLocations.filter(l=>l.incoming>0).map(l=>`${l.incoming.toLocaleString()} incoming units at ${options.storeLocations.find(s=>s._id===l.locationId)?.name || (l.locationId==='__UNALLOCATED__'?'Unallocated company stock':l.locationId)}`).join("; ")}. In <Link href={storeMode ? "/store/inventory" : "/admin/inventory"} className="underline font-semibold">Inventory</Link>, receive only stock that has physically arrived or correct an erroneous purchase movement, then reload this product. Existing purchase identities must be preserved.</p>}
               {product?.dbk151AllocationCommitted && <p className="font-semibold text-green-700">Stock allocation already committed. Finish to restore the saved sales settings. Any later returned stock can be allocated separately.</p>}
               {!product?.dbk151AllocationCommitted && legacyLocations.filter(l=>l.onHand>0).map(location=>{
                 const total=allocationVariants.reduce((sum,v)=>sum+Number(allocation[JSON.stringify([location.locationId,v._key])]||0),0);

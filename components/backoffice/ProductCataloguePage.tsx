@@ -32,8 +32,7 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
   );
 
   const filteredProducts = products.filter((item) => {
-    if (archiveFilter === "Active" && (item.archived === true || item.draft === true)) return false;
-    if (archiveFilter === "Draft" && item.draft !== true) return false;
+    if (archiveFilter === "Active" && item.archived === true) return false;
     if (archiveFilter === "Archived" && item.archived !== true) return false;
     if (categoryFilter !== "All" && item.category !== categoryFilter) return false;
     if (merchandisingFilter === "Best sellers" && item.bestSeller !== true) return false;
@@ -128,7 +127,7 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
             <ChevronDown size={15} className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
           </div>
           <select aria-label="Catalogue status" value={archiveFilter} onChange={(event) => setArchiveFilter(event.target.value)} className="min-h-11 rounded-full border hairline bg-[var(--paper)] px-4 text-sm">
-            <option value="Active">Active products</option><option value="Draft">Draft / unpublished products</option><option value="Archived">Archived products</option><option value="All">All products</option>
+            <option value="Active">Current products</option><option value="Archived">Archived products</option><option value="All">All products</option>
           </select>
           <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted)] sm:ml-auto">{filteredProducts.length} products</span>
           <ExportButtons title="Product Catalogue" columns={hideProcurement ? [{key:"name",label:"Product"},{key:"sku",label:"SKU"},{key:"category",label:"Category"},{key:"location",label:"Location"},{key:"onHand",label:"On Hand"},{key:"reserved",label:"Reserved"},{key:"incoming",label:"Incoming"},{key:"retailPrice",label:"Retail Price (KES)"},{key:"available",label:"Shop Visible"}] : [{key:"name",label:"Product"},{key:"sku",label:"SKU"},{key:"category",label:"Category"},{key:"location",label:"Location"},{key:"onHand",label:"On Hand"},{key:"reserved",label:"Reserved"},{key:"incoming",label:"Incoming"},{key:"retailPrice",label:"Retail Price (KES)"},{key:"unitCost",label:"Procurement Cost (KES)"},{key:"available",label:"Shop Visible"}]} rows={filteredProducts.map((product)=>({name:product.name,sku:product.sku,category:product.category,location:product.location,onHand:product.onHand,reserved:product.reserved,incoming:product.incoming,retailPrice:product.retailPrice,...(!hideProcurement ? {unitCost:product.unitCost} : {}),available:product.available===false?"No":"Yes"}))}/>
@@ -169,6 +168,7 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
                       </div>
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <StatusPill value={stockStatus(product)} />
+                        {(product.archived || product.available === false || (product.ecommerceEnabled === false && product.posEnabled === false)) && <span className="text-[10px] text-[var(--muted)]">{product.archived ? "Archived" : "Sales disabled"}</span>}
                         <span className="text-[10px] text-[var(--muted)]">{product.onHand} on hand</span>
                       </div>
                     </div>
@@ -209,6 +209,7 @@ export default function ProductCataloguePage({ mode }: { mode: Mode }) {
                           <div>
                             <p className="text-sm font-semibold">{product.name}</p>{product.bestSeller && <span className="mt-1 inline-flex rounded-full bg-[var(--brand-green)] px-2 py-0.5 text-[8px] font-semibold uppercase !text-soft-cream">Best seller</span>}
                             <p className="mt-1 text-[10px] text-[var(--muted)]">{product.location}</p>
+                            {(product.archived || product.available === false || (product.ecommerceEnabled === false && product.posEnabled === false)) && <p className="mt-1 text-[10px] text-[var(--muted)]">{product.archived ? "Archived" : "Sales disabled"}</p>}
                           </div>
                         </div>
                       </td>

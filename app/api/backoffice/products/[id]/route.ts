@@ -411,7 +411,14 @@ export async function PATCH(
       const nextAvailable = productPatch.available ?? (previousChannels?.available !== false);
       const nextEcommerce = ecommerceEnabled ?? (previousChannels?.ecommerceEnabled !== false);
       const nextPos = posEnabled ?? (previousChannels?.posEnabled !== false);
-      if (nextAvailable && !nextEcommerce && !nextPos) return NextResponse.json({code:"DBK189_CHANNEL_REQUIRED",message:"Select a sales channel to publish, or turn off Available in shop to save unpublished."},{status:400});
+      if (nextAvailable && !nextEcommerce && !nextPos) return NextResponse.json({code:"DBK189_CHANNEL_REQUIRED",message:"Select at least one sales channel: E-commerce or POS. Use Archive to remove a product from all sales channels."},{status:400});
+      // Existing disabled products (including the last-variant safety state) may
+      // be edited without becoming sellable. Do not allow a new inactive state
+      // via the ordinary editor: removing products from sales is Archive's job.
+      const unchangedDisabled = previousChannels?.available === false && !nextAvailable &&
+        nextEcommerce === (previousChannels.ecommerceEnabled !== false) &&
+        nextPos === (previousChannels.posEnabled !== false);
+      if (!nextAvailable && !unchangedDisabled) return NextResponse.json({code:"DBK191_ACTIVE_REQUIRED",message:"Keep the product enabled for sales, or use Archive to remove it from sales."},{status:400});
       if (allocationState?.dbk189DeletedVariants?.length && allocationState.variants?.every(v=>allocationState.dbk189DeletedVariants!.includes(v._key)) && body.variants===undefined && (nextAvailable||nextEcommerce||nextPos)) return NextResponse.json({message:"Add a new variant before publishing this product."},{status:409});
       if (previousChannels?.dbk189Archived === true && (nextAvailable || nextEcommerce || nextPos)) {
         if (body.productRevision !== previousChannels._rev || productPatch.available !== true || (ecommerceEnabled !== true && posEnabled !== true)) return NextResponse.json({code:"DBK189_RESTORE_REQUIRED",message:"Reload the archived product, enable visibility and at least one sales channel, and save to restore it."},{status:409});
@@ -622,7 +629,7 @@ export async function PATCH(
         }
         if ((booleanValue(body.available)!==false || booleanValue(body.ecommerceEnabled)!==false || booleanValue(body.posEnabled)!==false) && variants.length > 0 && variants.every(v => v.retired === true ||
           (v.retired === undefined && currentVariantRetired.get(v._key || '') === true))) {
-          return NextResponse.json({message:'Keep at least one sellable variant. Disable the entire product if all variants are no longer sold.'},{status:409});
+          return NextResponse.json({message:'Keep at least one sellable variant. Archive the product if it is no longer sold.'},{status:409});
         }
         const requestedKeys = variants.map(v=>v._key || "").filter(Boolean);
         if (new Set(requestedKeys).size !== requestedKeys.length) {

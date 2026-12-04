@@ -230,6 +230,17 @@ export async function POST(request: Request) {
           {status:409,headers:{'Cache-Control':'private, no-store'}});
       }
     }
+    // New products must be ready for at least one sales channel. Internal
+    // stock-registration staging below remains unavailable until it completes.
+    const ecommerceEnabled = booleanValue(form.get("ecommerceEnabled"), true);
+    const posEnabled = booleanValue(form.get("posEnabled"), true);
+    const requestedAvailable = booleanValue(form.get("available"), true);
+    if (!ecommerceEnabled && !posEnabled) {
+      return productCreateInvalid('DBK143_CHANNEL_REQUIRED', 'Select at least one sales channel: E-commerce or POS.');
+    }
+    if (!requestedAvailable) {
+      return productCreateInvalid('DBK191_ACTIVE_REQUIRED', 'New products must be enabled for sales. Use Archive after creating a product if it needs to be removed from sales.');
+    }
     const slug = existing.product?.slug || await uniqueSlug(name);
     const sku = existing.product?.sku || generateProductSku(name, productId);
     const now = new Date().toISOString();
@@ -286,12 +297,6 @@ export async function POST(request: Request) {
       return productCreateInvalid('DBK143_LOCATION_REQUIRED', 'Choose an inventory location before creating the product.');
     }
     const procurementCost = manager ? 0 : Math.max(0, numberValue(form.get("procurementCost")));
-    const ecommerceEnabled = booleanValue(form.get("ecommerceEnabled"), true);
-    const posEnabled = booleanValue(form.get("posEnabled"), true);
-    const requestedAvailable = booleanValue(form.get("available"), true);
-    if (!ecommerceEnabled && !posEnabled && requestedAvailable) {
-      return productCreateInvalid('DBK143_CHANNEL_REQUIRED', 'Select a sales channel to publish, or turn off Available in shop to save a draft.');
-    }
     const compareAtPrice = numberValue(form.get("compareAtPrice"));
     const salePrice = numberValue(form.get("salePrice"));
     const retailPriceForSale = numberValue(form.get("retailPrice")) || numberValue(form.get("price"));

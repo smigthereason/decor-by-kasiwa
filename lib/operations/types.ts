@@ -144,7 +144,6 @@ export type InventoryItem = {
   description?: string;
   available?: boolean;
   archived?: boolean;
-  draft?: boolean;
   bestSeller?: boolean;
   ecommerceEnabled?: boolean;
   posEnabled?: boolean;

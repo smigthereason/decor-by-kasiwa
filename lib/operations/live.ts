@@ -178,7 +178,6 @@ export async function getLiveProducts(storeLocationId?: string): Promise<Invento
       description: row.description || undefined,
       available: row.available !== false,
       archived: row.dbk189Archived === true,
-      draft: row.dbk189Archived !== true && row.ecommerceEnabled === false && row.posEnabled === false && row.available === false,
       bestSeller: row.bestSeller === true,
       ecommerceEnabled: row.ecommerceEnabled !== false,
       posEnabled: row.posEnabled !== false,

@@ -39,11 +39,13 @@ test('missing item, unauthorized roles, maintenance and pending allocations fail
 test('non-conflict service error is not blindly retried or reported as success',async()=>{
   const f=fixture({failStatus:503});const r=await f.call();assert.equal(r.status,500);assert.equal(f.writes.length,1);assert.equal(f.invalidations.length,0);
 });
-test('explicit archive marker distinguishes unpublished draft from archive',()=>{
+test('explicit archive marker distinguishes existing disabled products from archive',()=>{
   assert.match(read('lib/operations/live.ts'),/archived: row\.dbk189Archived === true/);
-  const list=read('components/backoffice/ProductCataloguePage.tsx');assert.match(list,/useState\("Active"\)/);assert.match(list,/archiveFilter === "Active" && \(item\.archived === true \|\| item\.draft === true\)/);assert.match(list,/archiveFilter === "Archived" && item\.archived !== true/);
+  const list=read('components/backoffice/ProductCataloguePage.tsx');assert.match(list,/useState\("Active"\)/);assert.match(list,/archiveFilter === "Active" && item\.archived === true/);assert.match(list,/archiveFilter === "Archived" && item\.archived !== true/);
   const detail=read('components/backoffice/ProductDetailPage.tsx');assert.match(detail,/canArchive && !isArchived/);assert.match(detail,/result\?\.archived !== true/);assert.match(detail,/Archived — removed from active sales/);
-  assert.match(read('components/backoffice/ProductCreatePage.tsx'),/!salesChannels\.ecommerce && !salesChannels\.pos && visibility\.available/);
+  const editor=read('components/backoffice/ProductCreatePage.tsx');assert.match(editor,/!salesChannels\.ecommerce && !salesChannels\.pos && !unchangedDisabled/);assert.doesNotMatch(editor,/save a draft|Available in shop/);assert.match(editor,/isEditing && product\?\.available === false && <VisibilityToggle label="Enable sales"/);
+  assert.match(editor,/incoming units at/);assert.match(editor,/receive only stock that has physically arrived/);
+  assert.doesNotMatch(list,/Draft \/ unpublished|item\.draft|value="Draft"/);assert.match(list,/Sales disabled/);assert.doesNotMatch(read('lib/operations/live.ts'),/draft: row/);
 });
 
 test('Store Manager and assigned Manager can archive; unassigned Manager cannot',async()=>{
