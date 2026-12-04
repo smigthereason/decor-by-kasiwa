@@ -1,7 +1,7 @@
 import 'server-only';
 import { getNeonSql } from '@/lib/db/neon';
 import { dbk69InventoryEnabled, dbk69ProductBalances, requirePinnedInventoryDatabase } from './dbk69-inventory-neon';
-import { validateAllocation, type AllocationRow } from './dbk151-allocation-core';
+import { validateAllocation, validateAllocationScope, type AllocationRow } from './dbk151-allocation-core';
 import { serverClient } from '@/sanity/lib/serverClient';
 
 export type PendingAllocation = {id:string; keys:string[]; sellableKeys:string[]; available:boolean; posEnabled:boolean; ecommerceEnabled:boolean};
@@ -17,7 +17,7 @@ export async function allocationCommitted(productId:string, id:string):Promise<b
   const [row]=await getNeonSql()`SELECT EXISTS(SELECT 1 FROM public.dbk151_variant_allocations WHERE operation_id=${id} AND product_id=${productId}) AS committed`;
   return row?.committed===true;
 }
-export async function allocationPlan(productId:string, pending:PendingAllocation, raw:unknown):Promise<AllocationRow[]> {
+export async function allocationPlan(productId:string, pending:PendingAllocation, raw:unknown, assignedStoreId?:string):Promise<AllocationRow[]> {
   if(!dbk69InventoryEnabled()||process.env.DBK69_INVENTORY_ADMIN!=='enabled') throw new Error('Neon inventory administration is disabled.');
   requirePinnedInventoryDatabase();
   const rows=await dbk69ProductBalances(productId);
@@ -32,11 +32,16 @@ export async function allocationPlan(productId:string, pending:PendingAllocation
   if(!check?.installed) throw new Error('Variant allocation database migration is not installed.');
   if(!check.ready) throw new Error('Inventory authority is not ready; no allocation can proceed.');
   if(check.unresolved) throw new Error('Resolve outstanding payment or stock settlement for this product before allocating its variants.');
-  const plan=validateAllocation(rows.filter(r=>r.variant_id==='').map(r=>({locationId:r.location_id,onHand:Number(r.on_hand),incoming:Number(r.incoming)})),pending.keys,typeof raw==='string'?JSON.parse(raw):raw);
+  const locations=rows.filter(r=>r.variant_id==='').map(r=>({locationId:r.location_id,onHand:Number(r.on_hand),incoming:Number(r.incoming)}));
+  const input=typeof raw==='string'?JSON.parse(raw):raw;
+  validateAllocationScope(locations,input,assignedStoreId);
+  // Always validate the full company ledger. A concurrent new balance elsewhere
+  // invalidates the complete plan in SQL instead of silently moving foreign stock.
+  const plan=validateAllocation(locations,pending.keys,input);
   if(plan.some(r=>!pending.sellableKeys.includes(r.variantId))) throw new Error('Allocate stock only to active variants.');
   return plan;
 }
-export async function finishAllocation(productId:string, revision:string, pending:PendingAllocation, raw:unknown, actorId:string) {
+export async function finishAllocation(productId:string, revision:string, pending:PendingAllocation, raw:unknown, actorId:string, assignedStoreId?:string) {
   requirePinnedInventoryDatabase();
   if(!dbk69InventoryEnabled()||process.env.DBK69_INVENTORY_ADMIN!=='enabled') throw new Error('Neon inventory administration is disabled.');
   const sql=getNeonSql();
@@ -46,7 +51,7 @@ export async function finishAllocation(productId:string, revision:string, pendin
   if(prior){
     if(prior.product_id!==productId||JSON.stringify(prior.variant_ids)!==JSON.stringify(pending.keys)) throw new Error('Allocation identity mismatch. Contact support.');
   } else {
-    const plan=await allocationPlan(productId,pending,raw);
+    const plan=await allocationPlan(productId,pending,raw,assignedStoreId);
     await sql`SELECT public.dbk151_allocate_variants(${pending.id},${productId},${JSON.stringify(pending.keys)}::jsonb,${JSON.stringify(plan)}::jsonb,${actorId})`;
   }
   // Only restore visibility after stock commit. A concurrent catalogue revision

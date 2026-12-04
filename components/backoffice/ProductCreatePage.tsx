@@ -72,6 +72,7 @@ type EditorProduct = {
   initialStock?: number;
   nonVariantStock?: { onHand: number; incoming: number };
   legacyStockLocations?:LegacyLocation[];
+  dbk190AllocationOtherStores?:boolean;
   dbk189DeletedVariants?:string[];
   dbk151Pending?:boolean; dbk151VariantAllocated?:boolean; dbk151AllocationCommitted?:boolean;
   ecommerceEnabled?: boolean;
@@ -162,8 +163,13 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
     .filter((key): key is string => Boolean(key)));
   const legacyLocations=product?.legacyStockLocations || [];
   const allocationVariants=(product?.dbk151Pending ? product.variants || [] : variants).filter(v=>!v.retired && v._key);
-  const needsAllocation=isEditing && neonInventory && (Boolean(product?.dbk151Pending) || (variants.length>0 && legacyLocations.length>0 && (!product?.dbk151VariantAllocated || legacyLocations.some(l=>l.onHand>0||l.incoming>0) || variants.some(v=>!v._key||!persistedVariantKeys.has(v._key)))));
-  const canAllocate=session?.user?.role==='ADMIN';
+  const needsAllocation=isEditing && neonInventory && (Boolean(product?.dbk151Pending) || (variants.length>0 && (legacyLocations.length>0 || product?.dbk190AllocationOtherStores) && (!product?.dbk151VariantAllocated || product?.dbk190AllocationOtherStores || legacyLocations.some(l=>l.onHand>0||l.incoming>0) || variants.some(v=>!v._key||!persistedVariantKeys.has(v._key)))));
+  const allocationRoleAllowed=['ADMIN','STORE','MANAGER'].includes(session?.user?.role || '');
+  const allocationOtherStores=managerMode && Boolean(product?.dbk190AllocationOtherStores) && !product?.dbk151AllocationCommitted;
+  const canAllocate=allocationRoleAllowed && !allocationOtherStores;
+  const allocationRestriction=allocationOtherStores
+    ? 'This product has legacy stock outside your assigned branch. A Store Manager or Admin must complete the full allocation.'
+    : 'Variant stock allocation requires an authorised management role.';
   const [existingGallery, setExistingGallery] = useState<ExistingGalleryImage[]>([]);
   const [salesChannels, setSalesChannels] = useState({ ecommerce: true, pos: true });
   const [visibility, setVisibility] = useState({ available: true, featured: false, newArrival: false, bestSeller: false, onSale: false });
@@ -329,13 +335,13 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
     setPricingError(null);
     if(product?.dbk151Pending && productId){
       try{
-        if(!canAllocate) throw new Error('Only Admin may finish variant allocation.');
+        if(!canAllocate) throw new Error(allocationRestriction);
         const plan=product.dbk151AllocationCommitted ? [] : validateAllocation(legacyLocations,(product.variants||[]).map(v=>v._key||''),legacyLocations.filter(l=>l.onHand>0).flatMap(l=>allocationVariants.map(v=>({locationId:l.locationId,variantId:v._key!,quantity:Number(allocation[JSON.stringify([l.locationId,v._key])]||0)}))));
         if(!window.confirm('Finish the pending allocation? Other unsaved catalogue edits are not applied.')){setSaving(false);return;}
         const res=await fetch(`/api/backoffice/products/${encodeURIComponent(productId)}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({productRevision:product._rev,variantAllocation:JSON.stringify(plan)})});
         const payload=await readApiResponse<{ok?:boolean}>(res);
         if(!res.ok) throw new Error(payload.message||'Allocation is pending. Reload and retry.');
-        router.push(`/admin/products/${encodeURIComponent(productId)}`);router.refresh();
+        router.push(`${productBase}/${encodeURIComponent(productId)}`);router.refresh();
       }catch(e){setMessage(e instanceof Error?e.message:'Allocation could not finish.');setSaving(false);}
       return;
     }
@@ -490,7 +496,7 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
       );
 
     if (!catalogueOnly && needsAllocation) {
-      if (!canAllocate) {setMessage('Only Admin may allocate existing company stock to variants.');setSaving(false);return;}
+      if (!canAllocate) {setMessage(allocationRestriction);setSaving(false);return;}
       try {
         const rows=legacyLocations.filter(l=>l.onHand>0).flatMap(l=>allocationVariants.map(v=>({locationId:l.locationId,variantId:v._key!,quantity:Number(allocation[JSON.stringify([l.locationId,v._key])] || '0')})));
         const plan=validateAllocation(legacyLocations,variants.map(v=>v._key||''),rows);
@@ -755,16 +761,16 @@ export default function ProductCreatePage({ productId, mode = "admin", assignedS
 
           {needsAllocation && <Card title="Allocate existing stock to variants">
             <div className="space-y-4 text-sm">
-              <p className="text-[var(--muted)]">Enter the physical quantity of each colour or size at every store. Quantities must match the current stock exactly. Nothing is transferred between stores.</p>
+              <p className="text-[var(--muted)]">{managerMode ? 'Enter the physical quantity of each colour or size at your assigned branch.' : 'Enter the physical quantity of each colour or size at every store.'} Quantities must match the current stock exactly. Nothing is transferred between stores.</p>
               {product?.dbk151Pending && <p role="status" className="rounded-xl bg-amber-50 p-3 text-amber-900">A conversion is pending. Sales are paused for this product. Reload after any failed attempt, then finish allocation. Other edits are not saved during resume.</p>}
-              {!canAllocate && <p role="alert" className="text-red-700">Only Admin can allocate company stock.</p>}
-              {legacyLocations.some(l=>l.incoming>0) && <p role="alert" className="text-red-700">Receive or reconcile incoming stock first. Existing purchase identities must be preserved.</p>}
+              {!canAllocate && <p role="alert" className="text-red-700">{allocationRestriction}</p>}
+              {!product?.dbk151AllocationCommitted && legacyLocations.some(l=>l.incoming>0) && <p role="alert" className="text-red-700">Receive or reconcile incoming stock first in <Link href={storeMode ? "/store/inventory" : "/admin/inventory"} className="underline font-semibold">Inventory</Link>, then reload this product. Existing purchase identities must be preserved.</p>}
               {product?.dbk151AllocationCommitted && <p className="font-semibold text-green-700">Stock allocation already committed. Finish to restore the saved sales settings. Any later returned stock can be allocated separately.</p>}
               {!product?.dbk151AllocationCommitted && legacyLocations.filter(l=>l.onHand>0).map(location=>{
                 const total=allocationVariants.reduce((sum,v)=>sum+Number(allocation[JSON.stringify([location.locationId,v._key])]||0),0);
                 const name=options.storeLocations.find(s=>s._id===location.locationId)?.name || (location.locationId==='__UNALLOCATED__'?'Unallocated company stock':location.locationId);
                 return <div key={location.locationId} className="space-y-3 rounded-xl border hairline p-4"><div className="flex justify-between gap-2 font-semibold"><span>{name}</span><span>{location.onHand} units</span></div>
-                  {allocationVariants.map(v=>{const key=JSON.stringify([location.locationId,v._key]);return <label key={key} className="flex items-center justify-between gap-3"><span>{[v.title,v.colour,v.size,v.sku].filter(Boolean).join(' / ')||v._key}</span><input type="number" min="0" max={location.onHand} step="1" value={allocation[key]??''} onChange={e=>setAllocation(prev=>({...prev,[key]:e.target.value}))} disabled={!canAllocate||saving} placeholder="0" className="w-24 rounded-lg border hairline p-2"/></label>;})}
+                  {allocationVariants.map(v=>{const key=JSON.stringify([location.locationId,v._key]);return <label key={key} className="flex items-center justify-between gap-3"><span>{[v.title,v.colour,v.size,v.sku].filter(Boolean).join(' / ')||v._key}</span><input type="number" min="0" max={location.onHand} step="1" value={allocation[key]??''} onChange={e=>setAllocation(prev=>({...prev,[key]:e.target.value}))} disabled={!canAllocate||saving||legacyLocations.some(l=>l.incoming>0)} placeholder="0" className="w-24 rounded-lg border hairline p-2"/></label>;})}
                   <p className={total===location.onHand?'font-semibold text-green-700':'font-semibold text-amber-800'}>Allocated {total} / {location.onHand} · Remaining {location.onHand-total}</p></div>;
               })}
               {!legacyLocations.some(l=>l.onHand>0||l.incoming>0) && <p>No remaining legacy units. Save to register or finish the variant identities.</p>}

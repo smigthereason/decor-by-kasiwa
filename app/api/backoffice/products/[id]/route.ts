@@ -195,7 +195,7 @@ export async function GET(
     );
     product.legacyStockLocations = stockRows.filter(row=>row.variant_id==='').map(row=>({locationId:row.location_id,onHand:Number(row.on_hand),incoming:Number(row.incoming)}));
     // The marker stores restoration metadata, not credentials. Only the pending
-    // status is returned to the editor, and only Admin may complete it.
+    // status is returned to the editor; allocation permission is checked on PATCH.
     const pending = parsePending(product.dbk151Pending);
     product.dbk151AllocationCommitted = pending ? await allocationCommitted(productId,pending.id) : false;
     product.dbk151Pending = Boolean(pending);
@@ -225,7 +225,10 @@ export async function GET(
       initialStock: neon ? safe.initialStock : Number(balance?.onHand || 0),
       variants: neon ? safe.variants : (safe.variants || []).map((v: {_key?:string}) => ({...v,stockQuantity:Number(balance?.variants?.find((line: {variantId?:string}) => line.variantId === v._key)?.onHand || 0)})),
       stockLocationIds: (safe.stockLocationIds || []).filter((id: string) => id === scope),
-      legacyStockLocations: [], nonVariantStock: undefined,
+      // Allocation needs the legacy identity balances, not the company totals.
+      legacyStockLocations: (safe.legacyStockLocations || []).filter((row: {locationId:string}) => row.locationId === scope),
+      dbk190AllocationOtherStores: (safe.legacyStockLocations || []).some((row: {locationId:string;onHand:number;incoming:number}) => row.locationId !== scope && (row.onHand !== 0 || row.incoming !== 0)),
+      nonVariantStock: undefined,
       inventory: inventory ? {...safeInventory, locationBalances, reserved:undefined, incoming:neon ? safeInventory.incoming : Number(balance?.incoming || 0),location:safeInventory.defaultStoreName || "Assigned store"} : null,
     }, stockAuthority: dbk69InventoryEnabled() ? "neon" : "sanity" });
   }
@@ -281,7 +284,10 @@ export async function PATCH(
 
     const neonInventory = dbk69InventoryEnabled();
     const allocationRequested = body.variantAllocation !== undefined;
-    if (allocationRequested && (!neonInventory || staff.role !== 'ADMIN')) return NextResponse.json({message:'Only Admin may allocate company variant stock in Neon.'},{status:403});
+    const canAllocate = ['ADMIN', 'STORE', 'MANAGER'].includes(staff.role);
+    // The product assignment was checked above. Never take allocation scope from the request.
+    const allocationStoreScope = staff.role === 'MANAGER' ? staff.storeLocationId : undefined;
+    if (allocationRequested && (!neonInventory || !canAllocate || (staff.role === 'MANAGER' && !allocationStoreScope))) return NextResponse.json({message:'Variant stock allocation requires an authorised management role and Neon inventory.'},{status:403});
     const allocationState = neonInventory ? await serverClient.fetch<{_rev:string;dbk151Pending?:string;dbk151VariantAllocated?:boolean;dbk189Archived?:boolean;dbk189Deleted?:boolean;dbk189DeletedVariants?:string[];dbk189CreateFinished?:boolean;available?:boolean;posEnabled?:boolean;ecommerceEnabled?:boolean;variants?:Array<{_key:string}>} | null>(
       `*[_type=="product" && _id==$productId][0]{_rev,dbk151Pending,dbk151VariantAllocated,dbk189Archived,dbk189Deleted,dbk189DeletedVariants,dbk189CreateFinished,available,posEnabled,ecommerceEnabled,variants[]{_key}}`,{productId},{cache:'no-store'}) : null;
     if (neonInventory && process.env.DBK189_DELETION_ENABLED === 'YES') {
@@ -294,13 +300,13 @@ export async function PATCH(
     if (allocationState?.dbk189CreateFinished === false) return NextResponse.json({code:"DBK189_CREATE_PENDING",message:"Product registration is incomplete. Finish the original creation request before editing."},{status:409});
     const existingPending = parsePending(allocationState?.dbk151Pending);
     if (existingPending) {
-      if (!allocationRequested || staff.role!=='ADMIN') return NextResponse.json({message:'Variant allocation is pending. Admin must finish it before other product edits.'},{status:409});
+      if (!allocationRequested || !canAllocate) return NextResponse.json({message:'Variant allocation is pending. An authorised manager must finish it before other product edits.'},{status:409});
       if (body.productRevision!==allocationState?._rev || JSON.stringify((allocationState?.variants||[]).map(v=>v._key))!==JSON.stringify(existingPending.keys)) return NextResponse.json({message:'Product changed. Reload the pending allocation before retrying.'},{status:409});
       try {
-        await finishAllocation(productId,allocationState!._rev,existingPending,body.variantAllocation,staff.customerId);
+        await finishAllocation(productId,allocationState!._rev,existingPending,body.variantAllocation,staff.customerId,allocationStoreScope);
       } catch (e) {
         console.error('DBK151 allocation resume failed',e);
-        return NextResponse.json({code:'DBK151_PENDING',message:'Allocation not finished. Product sales remain paused. '+(e instanceof Error && /Allocate exactly|outstanding|quarantined|registered variant|stock changed|unresolved|migration is not installed/i.test(e.message)?e.message:'Reload and retry allocation; contact support if it persists.')},{status:409});
+        return NextResponse.json({code:'DBK151_PENDING',message:'Allocation not finished. Product sales remain paused. '+(e instanceof Error && /Allocate exactly|outstanding|quarantined|registered variant|stock changed|unresolved|migration is not installed|allocation requires|assigned branch/i.test(e.message)?e.message:'Reload and retry allocation; contact support if it persists.')},{status:409});
       }
       revalidatePath('/'); revalidatePath('/shop'); return NextResponse.json({ok:true});
     }
@@ -336,7 +342,7 @@ export async function PATCH(
         "ecommerceEnabled", "posEnabled", "retailPrice", "price", "wholesalePrice", "wholesaleMinQuantity", "compareAtPrice", "salePrice",
         "rating", "reviewCount", "storeLocationId", "available", "featured", "newArrival", "bestSeller", "onSale", "saleStartAt", "saleEndAt",
         "primaryCategory", "categories", "collections", "spaces", "styles", "pairings", "merchandisedSamples", "colours", "materials", "dimensions",
-        "careInstructions", "variants", "galleryExisting", "productRevision", "inventoryRevision",
+        "careInstructions", "variants", "galleryExisting", "productRevision", "inventoryRevision", "variantAllocation",
       ]);
       const restrictedField = Object.keys(body).find((key) => !managerEditableFields.has(key));
       if (restrictedField) return NextResponse.json({ message: `Managers cannot change ${restrictedField}.` }, { status: 403 });
@@ -349,7 +355,7 @@ export async function PATCH(
         "price", "wholesalePrice", "wholesaleMinQuantity", "compareAtPrice", "salePrice",
         "rating", "reviewCount", "featured", "newArrival", "onSale", "saleStartAt", "saleEndAt",
         "primaryCategory", "categories", "collections", "spaces", "styles", "pairings", "merchandisedSamples",
-        "colours", "materials", "dimensions", "careInstructions", "variants", "galleryExisting", "productRevision", "inventoryRevision",
+        "colours", "materials", "dimensions", "careInstructions", "variants", "galleryExisting", "productRevision", "inventoryRevision", "variantAllocation",
       ]);
       const restrictedField = Object.keys(body).find((key) => !storeEditableFields.has(key));
       if (restrictedField) {
@@ -902,8 +908,8 @@ export async function PATCH(
         available:typeof productPatch.available==='boolean'?productPatch.available:allocationState.available!==false,
         posEnabled:typeof productPatch.posEnabled==='boolean'?productPatch.posEnabled:allocationState.posEnabled!==false,
         ecommerceEnabled:typeof productPatch.ecommerceEnabled==='boolean'?productPatch.ecommerceEnabled:allocationState.ecommerceEnabled!==false};
-      try { await allocationPlan(productId,pendingAllocation,body.variantAllocation); }
-      catch(e){ console.error('DBK151 allocation preflight',e); return NextResponse.json({message:e instanceof Error && /Allocate exactly|whole-unit|allocation|incoming stock|registered variant|Quarantined|outstanding|invalid variant|disabled/i.test(e.message)?e.message:'Allocation preflight failed. No product changes saved.'},{status:409}); }
+      try { await allocationPlan(productId,pendingAllocation,body.variantAllocation,allocationStoreScope); }
+      catch(e){ console.error('DBK151 allocation preflight',e); return NextResponse.json({message:e instanceof Error && /Allocate exactly|whole-unit|allocation|incoming stock|registered variant|Quarantined|outstanding|invalid variant|disabled|assigned branch/i.test(e.message)?e.message:'Allocation preflight failed. No product changes saved.'},{status:409}); }
       // Stage catalogue metadata before the Neon commit; keep this product off
       // both sales channels until SQL succeeds, including after a lost response.
       productPatch.dbk151Pending=JSON.stringify(pendingAllocation);
@@ -959,10 +965,10 @@ export async function PATCH(
       try {
         const staged=await serverClient.fetch<{_rev:string;dbk151Pending?:string}|null>(`*[_type=="product" && _id==$productId][0]{_rev,dbk151Pending}`,{productId},{cache:'no-store'});
         if (!staged || parsePending(staged.dbk151Pending)?.id!==pendingAllocation.id) throw new Error('Staged catalogue not confirmed');
-        await finishAllocation(productId,staged._rev,pendingAllocation,body.variantAllocation,staff.customerId);
+        await finishAllocation(productId,staged._rev,pendingAllocation,body.variantAllocation,staff.customerId,allocationStoreScope);
       } catch(e) {
         console.error('DBK151 allocation incomplete',e);
-        return NextResponse.json({code:'DBK151_PENDING',message:'Variant catalogue staged; this product is paused for sales until allocation finishes. Reload and finish allocation. '+(e instanceof Error && /Allocate exactly|outstanding|stock changed|unresolved/i.test(e.message)?e.message:'')},{status:409});
+        return NextResponse.json({code:'DBK151_PENDING',message:'Variant catalogue staged; this product is paused for sales until allocation finishes. Reload and finish allocation. '+(e instanceof Error && /Allocate exactly|outstanding|stock changed|unresolved|allocation requires|assigned branch/i.test(e.message)?e.message:'')},{status:409});
       }
       revalidatePath('/'); revalidatePath('/shop'); return NextResponse.json({ok:true});
     }

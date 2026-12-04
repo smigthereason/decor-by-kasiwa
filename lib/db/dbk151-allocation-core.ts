@@ -20,3 +20,14 @@ export function validateAllocation(locations:LegacyLocation[], variantIds:string
   for(const l of locations) if((sums.get(l.locationId)||0)!==l.onHand) throw new Error(`Allocate exactly ${l.onHand} units at ${l.locationId}. Stock may have changed; reload and confirm.`);
   return plan.sort((a,b)=>a.locationId.localeCompare(b.locationId)||a.variantId.localeCompare(b.variantId));
 }
+
+/** Conversion is atomic for the catalogue. Branch Managers cannot allocate stock owned by other branches. */
+export function validateAllocationScope(locations:LegacyLocation[], input:unknown, assignedStoreId?:string): void {
+  if (assignedStoreId === undefined) return; // Admin and Store Manager are company scoped.
+  if (!assignedStoreId || locations.some(l=>l.locationId!==assignedStoreId && (l.onHand!==0||l.incoming!==0))) {
+    throw new Error('This allocation requires a Store Manager or Admin because legacy stock exists outside your assigned branch.');
+  }
+  if (Array.isArray(input) && input.some(row=>row && row.locationId!==assignedStoreId)) {
+    throw new Error('Allocate stock only at your assigned branch.');
+  }
+}
