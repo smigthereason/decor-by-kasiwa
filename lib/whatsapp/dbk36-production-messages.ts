@@ -10,15 +10,16 @@ const db=()=>neon(process.env.DATABASE_URL!);
 const worker='https://dbk36-whatsapp-production.victor-dmaina.workers.dev';
 // DBK184 managed mode is explicitly enabled on the backend as well as the Worker.
 function managedQueueSettings(){
-  if(process.env.DBK184_EC_ENABLED!=='YES')return null;
+  if(process.env.DBK184_EC_ENABLED!=='YES'){if(process.env.DBK192A_HUMAN_INBOX_ENABLED==='YES')throw new Error('DBK192B_PILOT_REQUIRED');return null;}
   const raw=process.env.DBK184_EC_MIN_TIMESTAMP||'',mode=process.env.DBK184_EC_QUEUE_MODE||'';
   const phones=(process.env.DBK184_EC_TEST_NUMBERS||'').split(',').map(v=>v.trim()).filter(v=>phone.test(v));
   if(!/^\d{10}$/.test(raw)||!['pilot','public'].includes(mode)||(mode==='pilot'&&!phones.length))throw new Error('DBK184_CONFIG_INVALID');
+  if(process.env.DBK192A_HUMAN_INBOX_ENABLED==='YES'&&mode!=='pilot')throw new Error('DBK192B_PILOT_REQUIRED');
   return {cutoff:new Date(Number(raw)*1000).toISOString(),epoch:Number(raw),pilot:mode==='pilot',phones};
 }
-function currentManagedMessage(timestamp:unknown,wa:string,settings:NonNullable<ReturnType<typeof managedQueueSettings>>){
+function currentManagedMessage(timestamp:unknown,wa:string,settings:NonNullable<ReturnType<typeof managedQueueSettings>>,inboxOnly=false){
   const t=String(timestamp||''),now=Math.floor(Date.now()/1000);
-  return /^\d{10}$/.test(t)&&Number(t)>=settings.epoch&&Number(t)<=now+300&&now-Number(t)<=86400&&phone.test(wa)&&(!settings.pilot||settings.phones.includes(wa));
+  return /^\d{10}$/.test(t)&&Number(t)>=settings.epoch&&Number(t)<=now+300&&now-Number(t)<=86400&&phone.test(wa)&&(inboxOnly?settings.pilot&&!settings.phones.includes(wa):!settings.pilot||settings.phones.includes(wa));
 }
 /** Atomic conversation lock, deduplication, handover and durable outbound record.
  * The phone has already sent this message. Never send it again or treat it as checkout consent.
@@ -38,7 +39,7 @@ async function recordPhoneEcho(sql:ReturnType<typeof db>,wa:string,id:string,tex
   return {inserted:results[4].length,images:results[3].filter((r:Record<string,unknown>)=>r.message_type==='image').map((r:Record<string,unknown>)=>String(r.id))};
 }
 /** Only called by the HMAC-verified Worker after the Worker itself verifies Meta. */
-export async function recordProductionWhatsAppInbound(raw:unknown){
+export async function recordProductionWhatsAppInbound(raw:unknown,inboxOnly=false){
   if(process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED!=='YES')throw new Error('PRODUCTION_CHAT_DISABLED');
   const target=process.env.DBK36_WA_PRODUCTION_PHONE_NUMBER_ID||'';
   if(!/^\d{8,25}$/.test(target))throw new Error('OFFICIAL_PHONE_ID_NOT_REGISTERED');
@@ -47,6 +48,7 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
     metadata?:{phone_number_id?:string};message_echoes?:Array<{id?:string;to?:string;timestamp?:string;text?:{body?:string}}>;messages?:Array<{id?:string;from?:string;type?:string;timestamp?:string;
       image?:{id?:string;caption?:string};context?:{id?:string};text?:{body?:string};interactive?:{button_reply?:{title?:string};list_reply?:{title?:string}}}>}}>} >};
   const settings=managedQueueSettings();
+  if(inboxOnly&&(process.env.DBK192A_HUMAN_INBOX_ENABLED!=='YES'||!settings?.pilot))throw new Error('DBK192B_INBOX_DISABLED');
   if(Boolean(settings)!==(body.source==='easycoexistence'))throw new Error('DBK184_PROVIDER_MISMATCH');
   let accepted=0,phoneEchoes=0;const humanImages:string[]=[];const sql=db();
   for(const entry of (body.entry||[]).slice(0,4))for(const change of (entry.changes||[]).slice(0,4)){
@@ -56,7 +58,7 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
       if(!settings)continue;
       for(const m of (value.message_echoes||[]).slice(0,15)){
         const wa=String(m.to||''),id=String(m.id||''),text=String(m.text?.body||'').trim().slice(0,3500);
-        if(!currentManagedMessage(m.timestamp,wa,settings)||!/^wamid\.[\w:=+/.-]{8,200}$/.test(id)||!text)continue;
+        if(!currentManagedMessage(m.timestamp,wa,settings,inboxOnly)||!/^wamid\.[\w:=+/.-]{8,200}$/.test(id)||!text)continue;
         const saved=await recordPhoneEcho(sql,wa,id,text,String(m.timestamp));phoneEchoes+=saved.inserted;humanImages.push(...saved.images);
       }
       continue;
@@ -64,7 +66,7 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
     if(settings&&change.field!=='messages')continue;
     for(const m of (value.messages||[]).slice(0,15)){
       const wa=String(m.from||''),messageId=String(m.id||'');
-      if(settings&&!currentManagedMessage(m.timestamp,wa,settings))continue;
+      if(settings&&!currentManagedMessage(m.timestamp,wa,settings,inboxOnly))continue;
       if(!(phone.test(wa)||bsuid.test(wa))||!/^wamid\.[\w:=+/.-]{8,200}$/.test(messageId))continue;
       const mediaId=m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||''))?String(m.image?.id):null;
       const txt=String(mediaId?m.image?.caption||'':m.text?.body||m.interactive?.button_reply?.title||m.interactive?.list_reply?.title||'').trim().slice(0,500);
@@ -73,7 +75,16 @@ export async function recordProductionWhatsAppInbound(raw:unknown){
       if(!txt&&!mediaId)continue;
       // The upsert locks this conversation until the message is inserted. Inbound
       // messages during staff ownership are recorded, never queued for a later AI reply.
-      const result=await sql`WITH conversation AS (
+      // The dedicated inbox route explicitly sets human mode and terminal
+      // message status. No command, including restart or PAY, is interpreted.
+      const result=inboxOnly?await sql`WITH conversation AS (
+        INSERT INTO public.dbk36_wa_conversations(wa_id,mode,last_inbound_at)
+        VALUES(${wa},'human',to_timestamp(${Number(m.timestamp)})) ON CONFLICT(wa_id) DO UPDATE
+        SET mode='human',last_inbound_at=GREATEST(dbk36_wa_conversations.last_inbound_at,EXCLUDED.last_inbound_at),updated_at=now()
+        WHERE NOT EXISTS(SELECT 1 FROM public.dbk36_wa_messages WHERE provider_message_id=${messageId}) RETURNING wa_id)
+        INSERT INTO public.dbk36_wa_messages(wa_id,provider_message_id,direction,message_type,message_text,status,media_id,context_provider_id,created_at)
+        SELECT wa_id,${messageId},'in',${mediaId?'image':'text'},${txt||'[Customer photo]'},'done',${mediaId},${contextId},to_timestamp(${Number(m.timestamp)}) FROM conversation
+        ON CONFLICT(provider_message_id) DO NOTHING RETURNING id,status`:await sql`WITH conversation AS (
         INSERT INTO public.dbk36_wa_conversations(wa_id,last_inbound_at)
         VALUES(${wa},now()) ON CONFLICT(wa_id) DO UPDATE
         SET last_inbound_at=now(),updated_at=now(),
@@ -146,7 +157,7 @@ export async function processProductionWhatsAppQueue(limit=3){
     try{
       // A human-owned conversation remains silent until staff explicitly resumes AI.
       const stillBot=async()=>!settings||(await sql`SELECT wa_id FROM public.dbk36_wa_conversations WHERE wa_id=${wa} AND mode='bot' AND reply_lock=${lock}`).length===1;
-      if(m.mode==='bot'&&await stillBot()){
+      if(m.mode==='bot'&&(!settings?.pilot||settings.phones.includes(wa))&&await stillBot()){
         const text=String(m.message_text);
         // Never interpret an image caption or vision output as payment consent.
         const image=m.message_type==='image'?await ensureInboundImage(id):null;

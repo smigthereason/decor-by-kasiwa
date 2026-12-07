@@ -13,6 +13,15 @@ const employee=(id:string)=>serverClient.fetch<Employee|null>(`*[_type=='custome
 const waPattern=/^(?:254(?:7|1)\d{8}|[A-Z]{2}\.[0-9]{6,32})$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const db=()=>neon(process.env.DATABASE_URL!);
+// Use the same managed pilot list as the queue. Missing or inconsistent
+// configuration must not make a customer eligible to resume the AI.
+function pilotScope(){
+  const restricted=process.env.DBK192A_HUMAN_INBOX_ENABLED==='YES'||(process.env.DBK184_EC_ENABLED==='YES'&&process.env.DBK184_EC_QUEUE_MODE!=='public');
+  const phones=process.env.DBK184_EC_ENABLED==='YES'&&process.env.DBK184_EC_QUEUE_MODE==='pilot'&&/^\d{10}$/.test(process.env.DBK184_EC_MIN_TIMESTAMP||'')?(process.env.DBK184_EC_TEST_NUMBERS||'').split(',').map(v=>v.trim()).filter(v=>/^254(?:7|1)\d{8}$/.test(v)):[];
+  return {restricted,phones};
+}
+function aiEligible(wa:string){const {restricted,phones}=pilotScope();return !restricted||phones.includes(wa);}
+function decorate<T extends Record<string,unknown>>(row:T){const eligible=aiEligible(String(row.wa_id));return {...row,ai_eligible:eligible,mode:eligible?row.mode:'human'};}
 async function authorized(){
   const staff=await getApiStaff([...whatsappRoles]);
   if(!staff.ok)return null;
@@ -51,7 +60,7 @@ export async function GET(req:NextRequest){try{
       if(!queue)return out({error:'ACCESS_DENIED'},403);
       const preview=await sql`SELECT wa_id,mode,staff_owner_id,staff_owner_name,staff_review_reason,last_inbound_at,reply_lock IS NOT NULL AS busy FROM public.dbk36_wa_conversations WHERE wa_id=${wa} AND staff_owner_id IS NULL`;
       if(!preview.length)return out({error:'ACCESS_DENIED'},403);
-      return out({conversation:preview[0],messages:[],cart:[],orders:[],audit:[],preview:true});
+      return out({conversation:decorate(preview[0]),messages:[],cart:[],orders:[],audit:[],preview:true});
     }
     const [messages,cart,orders,audit]=await Promise.all([
       sql`SELECT * FROM (
@@ -63,28 +72,29 @@ export async function GET(req:NextRequest){try{
       sql`SELECT o.reference,o.amount_kes,o.status,o.stock_state,o.updated_at,o.checkout_abandoned_at FROM public.dbk36_wa_prod_payment_orders o JOIN public.dbk36_wa_conversations c ON c.wa_id=o.wa_id WHERE o.wa_id=${wa} AND o.status NOT IN ('failed','cancelled') AND (${supervise} OR c.staff_owner_id=${id}) ORDER BY (o.checkout_abandoned_at IS NOT NULL AND o.status='review_required') DESC,o.created_at DESC LIMIT 10`,
       supervise?sql`SELECT action,actor_id,owner_id,created_at FROM public.dbk159_wa_assignment_audit WHERE wa_id=${wa} ORDER BY id DESC LIMIT 20`:Promise.resolve([])
     ]);
-    return out({conversation:scope[0],messages:messages.reverse(),cart,orders,audit});
+    return out({conversation:decorate(scope[0]),messages:messages.reverse(),cart,orders,audit});
   }
   const q=(req.nextUrl.searchParams.get('q')||'').trim().slice(0,80);
   const bucket=req.nextUrl.searchParams.get('bucket')||'all';
   const pageRaw=req.nextUrl.searchParams.get('page')||'1';
   if(!/^[1-9]\d{0,5}$/.test(pageRaw))return out({error:'INVALID_QUEUE_PAGE'},400);
   const page=Number(pageRaw),pageSize=100,offset=(page-1)*pageSize;
-  if(!['all','mine','waiting','attention','unread','ai','human','image'].includes(bucket))return out({error:'INVALID_QUEUE_FILTER'},400);
+  const {restricted,phones}=pilotScope(),pilotList=phones.join(',');
+  if(!['all','mine','waiting','attention','unread','ai','human','human_only','image'].includes(bucket))return out({error:'INVALID_QUEUE_FILTER'},400);
   const conversations=await sql`SELECT c.wa_id,c.mode,c.staff_owner_id,c.staff_owner_name,c.staff_review_reason,c.last_inbound_at,c.reply_lock IS NOT NULL AS busy,
     GREATEST(c.last_inbound_at,latest.created_at,sent.created_at) AS last_activity_at,
-    CASE WHEN ${supervise} OR c.staff_owner_id=${id} THEN latest.message_text ELSE left(latest.message_text,120) END AS last_message, latest.id AS latest_inbound_id,
+    CASE WHEN ${supervise} OR c.staff_owner_id=${id} THEN COALESCE(latest.message_text,sent.message_text) ELSE left(COALESCE(latest.message_text,sent.message_text),120) END AS last_message, latest.id AS latest_inbound_id,
     (latest.id IS NOT NULL AND seen.last_read_message_id IS DISTINCT FROM latest.id) AS unread,
-    (c.staff_review_reason IS NOT NULL OR EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders abandoned WHERE abandoned.wa_id=c.wa_id AND abandoned.status='review_required' AND abandoned.checkout_abandoned_at IS NOT NULL) OR (c.mode='human' AND c.last_inbound_at>COALESCE((SELECT max(o.created_at) FROM public.dbk159_wa_outbound o WHERE o.wa_id=c.wa_id AND o.actor_id NOT IN ('AI','SYSTEM_PAYMENT') AND o.status='accepted'),'-infinity'::timestamptz))) AS needs_reply
+    (c.staff_review_reason IS NOT NULL OR EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders abandoned WHERE abandoned.wa_id=c.wa_id AND abandoned.status='review_required' AND abandoned.checkout_abandoned_at IS NOT NULL) OR ((c.mode='human' OR (${restricted}::boolean AND NOT c.wa_id=ANY(string_to_array(${pilotList},',')))) AND c.last_inbound_at>COALESCE((SELECT max(o.created_at) FROM public.dbk159_wa_outbound o WHERE o.wa_id=c.wa_id AND o.actor_id NOT IN ('AI','SYSTEM_PAYMENT') AND o.status='accepted'),'-infinity'::timestamptz))) AS needs_reply
     FROM public.dbk36_wa_conversations c
     LEFT JOIN LATERAL (SELECT m.id::text AS id,m.message_text,m.message_type,m.created_at FROM public.dbk36_wa_messages m WHERE m.wa_id=c.wa_id AND m.direction='in' ORDER BY m.created_at DESC,m.id DESC LIMIT 1) latest ON true
-    LEFT JOIN LATERAL (SELECT o.created_at FROM public.dbk159_wa_outbound o WHERE o.wa_id=c.wa_id AND o.status='accepted' ORDER BY o.created_at DESC,o.request_id DESC LIMIT 1) sent ON true
+    LEFT JOIN LATERAL (SELECT o.created_at,o.message_text FROM public.dbk159_wa_outbound o WHERE o.wa_id=c.wa_id AND o.status='accepted' ORDER BY o.created_at DESC,o.request_id DESC LIMIT 1) sent ON true
     LEFT JOIN public.dbk163_wa_staff_read seen ON seen.wa_id=c.wa_id AND seen.staff_id=${id}
-    WHERE (${supervise} OR c.staff_owner_id=${id} OR (${queue} AND c.staff_owner_id IS NULL)) AND (${q}='' OR strpos(lower(c.wa_id),lower(${q}))>0 OR strpos(lower(coalesce(c.staff_owner_name,'')),lower(${q}))>0 OR strpos(lower(coalesce(CASE WHEN ${supervise} OR c.staff_owner_id=${id} THEN latest.message_text ELSE left(latest.message_text,120) END,'')),lower(${q}))>0)
-    AND (${bucket}='all' OR (${bucket}='mine' AND c.staff_owner_id=${id}) OR (${bucket}='waiting' AND c.staff_owner_id IS NULL) OR (${bucket}='attention' AND (c.staff_review_reason IS NOT NULL OR EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders abandoned WHERE abandoned.wa_id=c.wa_id AND abandoned.status='review_required' AND abandoned.checkout_abandoned_at IS NOT NULL) OR (c.mode='human' AND c.last_inbound_at>COALESCE((SELECT max(o.created_at) FROM public.dbk159_wa_outbound o WHERE o.wa_id=c.wa_id AND o.actor_id NOT IN ('AI','SYSTEM_PAYMENT') AND o.status='accepted'),'-infinity'::timestamptz)))) OR (${bucket}='unread' AND latest.id IS NOT NULL AND seen.last_read_message_id IS DISTINCT FROM latest.id) OR (${bucket}='ai' AND c.mode='bot') OR (${bucket}='human' AND c.mode='human') OR (${bucket}='image' AND latest.message_type='image'))
+    WHERE (${supervise} OR c.staff_owner_id=${id} OR (${queue} AND c.staff_owner_id IS NULL)) AND (${q}='' OR strpos(lower(c.wa_id),lower(${q}))>0 OR strpos(lower(coalesce(c.staff_owner_name,'')),lower(${q}))>0 OR strpos(lower(coalesce(CASE WHEN ${supervise} OR c.staff_owner_id=${id} THEN COALESCE(latest.message_text,sent.message_text) ELSE left(COALESCE(latest.message_text,sent.message_text),120) END,'')),lower(${q}))>0)
+    AND (${bucket}='all' OR (${bucket}='mine' AND c.staff_owner_id=${id}) OR (${bucket}='waiting' AND c.staff_owner_id IS NULL) OR (${bucket}='attention' AND (c.staff_review_reason IS NOT NULL OR EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders abandoned WHERE abandoned.wa_id=c.wa_id AND abandoned.status='review_required' AND abandoned.checkout_abandoned_at IS NOT NULL) OR ((c.mode='human' OR (${restricted}::boolean AND NOT c.wa_id=ANY(string_to_array(${pilotList},',')))) AND c.last_inbound_at>COALESCE((SELECT max(o.created_at) FROM public.dbk159_wa_outbound o WHERE o.wa_id=c.wa_id AND o.actor_id NOT IN ('AI','SYSTEM_PAYMENT') AND o.status='accepted'),'-infinity'::timestamptz)))) OR (${bucket}='unread' AND latest.id IS NOT NULL AND seen.last_read_message_id IS DISTINCT FROM latest.id) OR (${bucket}='ai' AND c.mode='bot' AND (NOT ${restricted}::boolean OR c.wa_id=ANY(string_to_array(${pilotList},',')))) OR (${bucket}='human' AND (c.mode='human' OR (${restricted}::boolean AND NOT c.wa_id=ANY(string_to_array(${pilotList},','))))) OR (${bucket}='human_only' AND ${restricted}::boolean AND NOT c.wa_id=ANY(string_to_array(${pilotList},','))) OR (${bucket}='image' AND latest.message_type='image'))
     ORDER BY last_activity_at DESC NULLS LAST,c.wa_id ASC LIMIT ${pageSize+1} OFFSET ${offset}`;
   const eligible=transfer?await serverClient.fetch<Array<{_id:string;name:string;role:string}>>(eligibleQuery,{}, {cache:'no-store'}):[];
-  return out({conversations:conversations.slice(0,pageSize),page,hasMore:conversations.length>pageSize,eligible,viewer:{id,admin,queue,transfer,supervise}});
+  return out({conversations:conversations.slice(0,pageSize).map(decorate),page,hasMore:conversations.length>pageSize,eligible,viewer:{id,admin,queue,transfer,supervise}});
 }catch{return out({error:'INBOX_UNAVAILABLE'},503);}}
 export async function POST(req:NextRequest){try{
   const staff=await authorized();if(!staff)return out({error:'ACCESS_DENIED'},403);
@@ -126,6 +136,7 @@ export async function POST(req:NextRequest){try{
     return rows.length?out({ok:true}):out({error:'OWNERSHIP_CHANGED_OR_BUSY_REFRESH'},409);
   }
   if(body.action==='resume'){
+    if(!aiEligible(wa))return out({error:'AI_RESTRICTED_TO_PILOT_NUMBERS'},403);
     const expected=body.expectedOwner;
     if(expected!==null&&(typeof expected!=='string'||!expected||expected.length>200))return out({error:'INVALID_EXPECTED_OWNER'},400);
     const rows=await sql`WITH changed AS (UPDATE public.dbk36_wa_conversations SET mode='bot',staff_owner_id=NULL,staff_owner_name=NULL,staff_review_reason=NULL,updated_at=now() WHERE wa_id=${wa} AND reply_lock IS NULL AND mode='human' AND staff_owner_id IS NOT DISTINCT FROM ${expected}::text AND (${supervise} OR staff_owner_id=${id}) RETURNING wa_id),
@@ -134,6 +145,7 @@ export async function POST(req:NextRequest){try{
     return rows.length?out({ok:true}):out({error:'BUSY_OR_NOT_ASSIGNED'},409);
   }
   if(body.action!=='send'||typeof body.text!=='string'||!body.text.trim()||body.text.length>3500||typeof body.requestId!=='string'||!uuid.test(body.requestId))return out({error:'INVALID_MESSAGE'},400);
+  if(!aiEligible(wa))return out({error:'REPLY_USING_WHATSAPP_PHONE'},403);
   const key='staff:'+body.requestId, message=body.text.trim();
   // Staff can only send in an active customer-initiated window. The Worker retains recipient allowlisting.
   // Atomic claim + attempt reservation; duplicate UUID rolls the entire statement back.

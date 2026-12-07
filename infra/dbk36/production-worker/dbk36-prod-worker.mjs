@@ -36,7 +36,9 @@ const digits=(value)=>String(value||'').replace(/[^0-9]/g,'');
 const validPhone=(value)=>/^254(?:7|1)\d{8}$/.test(value);
 const testPhones=(env)=>String(env.DBK36_META_TEST_NUMBERS||'').split(',')
   .map(digits).filter(validPhone);
-const allowed=(number,env)=>env.DBK36_META_PUBLIC_BOT==='YES'||testPhones(env).includes(number);
+const allowed=(number,env)=>env.DBK192A_HUMAN_INBOX_ENABLED==='YES'
+  ?env.DBK36_META_PUBLIC_BOT==='NO'&&testPhones(env).includes(number)
+  :env.DBK36_META_PUBLIC_BOT==='YES'||testPhones(env).includes(number);
 function filterMetaInbound(raw,env,stats){
   let body;try{body=JSON.parse(raw);}catch{return null;}
   const expectedWaba=String(env.WHATSAPP_WABA_ID||'');
@@ -116,7 +118,8 @@ async function receiveEc(req,env){
   const cutoff=String(env.DBK184_EC_MIN_TIMESTAMP||'');
   if(!/^\d{10}$/.test(cutoff))return reject(503,'cutover_config');
   const current=Math.floor(Date.now()/1000);
-  const clean=[], learning=[], silent=[];
+  const clean=[], human=[], learning=[], silent=[];
+  const humanInbox=env.DBK192A_HUMAN_INBOX_ENABLED==='YES'&&env.DBK36_META_PUBLIC_BOT==='NO'&&testPhones(env).length>0;
   const silentEnabled=env.DBK192A_SILENT_LEARNING_ENABLED==='YES'&&env.DBK186_PASSIVE_LEARNING_ENABLED==='YES'&&env.DBK36_META_PUBLIC_BOT==='NO';
   const learningExcluded=new Set(String(env.DBK192A_LEARNING_EXCLUDED_NUMBERS||'').split(',').map(digits).filter(validPhone));
   const counts={received:events.length,invalidIdentity:0,notAllowed:0,invalidId:0,invalidTimestamp:0,preCutover:0,futureTimestamp:0,tooOld:0,unsupported:0};
@@ -125,7 +128,7 @@ async function receiveEc(req,env){
     const timestamp=String(m?.timestamp||'');
     if(!validPhone(identity)){counts.invalidIdentity++;continue;}
     const replyAllowed=allowed(identity,env);
-    if(!replyAllowed&&env.DBK186_PASSIVE_LEARNING_ENABLED!=='YES'){counts.notAllowed++;continue;}
+    if(!replyAllowed&&!humanInbox&&env.DBK186_PASSIVE_LEARNING_ENABLED!=='YES'){counts.notAllowed++;continue;}
     if(!/^wamid\.[\w:=+/.-]{8,200}$/.test(String(m?.id||''))){counts.invalidId++;continue;}
     if(!/^\d{10}$/.test(timestamp)){counts.invalidTimestamp++;continue;}
     if(Number(timestamp)<Number(cutoff)){counts.preCutover++;continue;}
@@ -141,20 +144,22 @@ async function receiveEc(req,env){
         const text=minimiseLearningText(m.text?.body);
         if(text)silent.push({id:m.id,identity,timestamp:Number(timestamp),direction:d.event==='messages'?'customer':'staff',text});
       }
-      counts.notAllowed++;continue;
+      counts.notAllowed++;if(!humanInbox)continue;
     }
-    const before=clean.length;
+    const destination=replyAllowed?clean:human;
+    const before=destination.length;
     if(d.event==='messages'){
-      if(m.type==='text'&&typeof m.text?.body==='string'&&m.text.body.trim())clean.push({id:m.id,from:identity,timestamp,type:'text',text:{body:m.text.body.slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
-      else if(m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||'')))clean.push({id:m.id,from:identity,timestamp,type:'image',image:{id:String(m.image.id),caption:String(m.image.caption||'').slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
+      if(m.type==='text'&&typeof m.text?.body==='string'&&m.text.body.trim())destination.push({id:m.id,from:identity,timestamp,type:'text',text:{body:m.text.body.slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
+      else if(m.type==='image'&&/^\d{5,30}$/.test(String(m.image?.id||'')))destination.push({id:m.id,from:identity,timestamp,type:'image',image:{id:String(m.image.id),caption:String(m.image.caption||'').slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
+      else if(!replyAllowed&&['audio','video','document','sticker','location','contacts','reaction','interactive','button','unsupported'].includes(m.type))destination.push({id:m.id,from:identity,timestamp,type:'text',text:{body:`[Customer ${m.type}]`}});
     }else{
       // Phone-originated replies are outbound records, never customer commands.
       const type=String(m.type||'unknown');
       const label=type==='text'&&typeof m.text?.body==='string'?m.text.body:
         (['image','video','document','audio','sticker','location','contacts','reaction'].includes(type)?`[Phone ${type}]`:'[Phone message]')+(typeof m[type]?.caption==='string'?' '+m[type].caption:'');
-      if(label.trim())clean.push({id:m.id,to:identity,timestamp,type:'text',text:{body:label.slice(0,3500)}});
+      if(label.trim())destination.push({id:m.id,to:identity,timestamp,type:'text',text:{body:label.slice(0,3500)}});
     }
-    if(clean.length===before)counts.unsupported++;
+    if(destination.length===before)counts.unsupported++;
   }
   const capture=async()=>{
     if(!learning.length)return;
@@ -185,7 +190,7 @@ async function receiveEc(req,env){
       console.info('DBK192A_CAPTURE_ACCEPTED',{count:silent.length});
     }catch{console.warn('DBK192A_CAPTURE_FAILED',{reason:'relay'});}
   };
-  if(!clean.length){await Promise.all([capture(),captureSilent()]);return ack('filtered',counts);}
+  if(!clean.length&&!human.length){await Promise.all([capture(),captureSilent()]);return ack('filtered',counts);}
   console.info('DBK184_EC_INGRESS',{event,...counts,forwarded:clean.length});
   // Send bounded, independently idempotent batches. Return failure if any batch was not durable.
   try{
@@ -196,8 +201,17 @@ async function receiveEc(req,env){
       const response=await result.json().catch(()=>null);
       console.info('DBK184_EC_RELAY',{event,status:result.status,accepted:typeof response?.accepted==='number'?response.accepted:null});
     }
+    // Non-pilot traffic has a separate, storage-only backend route. A failed
+    // durable write must be retried by the provider; no AI fallback is permitted.
+    for(let i=0;i<human.length;i+=4){
+      const body=JSON.stringify({object:'whatsapp_business_account',source:'easycoexistence',entry:[{id:waba,changes:[{field:d.event,value:{metadata:{phone_number_id:phoneId},[field]:human.slice(i,i+4)}}]}]});
+      const result=await relay(body,'/api/whatsapp/production-human-inbox',env);
+      if(!result.ok){console.warn('DBK192B_INBOX_FAILED',{event,status:result.status});return result;}
+      const response=await result.json().catch(()=>null);
+      console.info('DBK192B_INBOX_STORED',{event,accepted:response?.accepted??0,phoneEchoes:response?.phoneEchoes??0});
+    }
     await Promise.all([capture(),captureSilent()]);
-    return Response.json({received:true,queued:true},{headers:cache});
+    return Response.json({received:true,queued:clean.length>0},{headers:cache});
   }catch{return reject(503,'relay_exception');}
 }
 // Only the production backend can request media. No public media proxy or caller-supplied URL.
