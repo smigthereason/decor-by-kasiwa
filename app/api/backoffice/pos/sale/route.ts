@@ -2,6 +2,7 @@ import { dbk109MaintenanceDecision, dbk109FreezeMessage } from '@/lib/db/dbk109-
 import { NextResponse } from "next/server";
 
 import { getApiStaff } from "@/lib/auth/api-authorization";
+import { PosManualOverpaymentError } from "@/lib/pos/manual-payment";
 import { toSanityServiceError } from "@/lib/sanity-error";
 import { serverClient } from "@/sanity/lib/serverClient";
 import { dbk61SandboxAllowed, dbk61StageManualSale } from "@/lib/db/dbk61-pos-compat";
@@ -108,6 +109,11 @@ export async function POST(request: Request) {
 
     return NextResponse.json(result);
   } catch (cause) {
+    if (cause instanceof PosManualOverpaymentError) {
+      return NextResponse.json({
+        message: cause.message, code: "POS_OVERPAYMENT_REVIEW_REQUIRED", retryable: true,
+      }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
+    }
     console.error("[POS sale] failed", cause);
     // Financial operations can commit before a subsequent receipt read fails.
     // A generic 500 causes cashiers to retry a real payment with a new ID.

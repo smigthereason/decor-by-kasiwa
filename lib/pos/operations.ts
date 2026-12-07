@@ -1,7 +1,7 @@
 import "server-only";
 import { dbk75NeonReportsRequested, dbk75ReadNeonReport } from "@/lib/pos/dbk75-neon-report";
 import {assertWhatsAppDisjoint} from "@/lib/db/dbk161-whatsapp-sales";
-import { distinctReportOrders } from "@/lib/pos/dbk75-report-core";
+import { distinctReportOrders, reportPaymentAmounts } from "@/lib/pos/dbk75-report-core";
 import { dbk107ApplyToLegacyOrders, dbk107ReportCollections } from "@/lib/db/dbk107-legacy-finance-neon";
 import { dbk108ApplyLegacyRefunds, dbk108ReportLegacyRefunds } from "@/lib/db/dbk108-legacy-refunds-neon";
 
@@ -69,6 +69,8 @@ export type PosHistoryOrder = {
   discountAmount: number;
   total: number;
   amountPaid: number;
+  amountReceived?: number;
+  overpaidAmount?: number;
   balanceDue: number;
   cashTendered: number;
   cashChangeDue: number;
@@ -195,6 +197,7 @@ export type SalesReport = {
   end: string;
   totalSales: number;
   moneyIn: number;
+  excessReceived?: number;
   deliveryPayables: number;
   onlineSales: number;
   posSales: number;
@@ -358,9 +361,9 @@ export async function getSalesReport(period: "day" | "week" | "month", range: Sa
     return cost;
   };
 
-  const moneyInValue = (order: PosHistoryOrder) => Math.max(0, order.amountPaid - order.refundedAmount);
-  const deliveryValue = (order: PosHistoryOrder) => Math.min(Math.max(0, order.deliveryFee), moneyInValue(order));
-  const revenueValue = (order: PosHistoryOrder) => Math.max(0, moneyInValue(order) - deliveryValue(order));
+  const moneyInValue = (order: PosHistoryOrder) => reportPaymentAmounts(order).moneyIn;
+  const deliveryValue = (order: PosHistoryOrder) => reportPaymentAmounts(order).delivery;
+  const revenueValue = (order: PosHistoryOrder) => reportPaymentAmounts(order).revenue;
   const dateMap = new Map<string, { date: string; orders: number; revenue: number; deliveryPayables: number; moneyIn: number }>();
   const productMap = new Map<string, { name: string; quantity: number; revenue: number }>();
   const cashierMap = new Map<string, { name: string; orders: number; revenue: number }>();
@@ -435,6 +438,7 @@ export async function getSalesReport(period: "day" | "week" | "month", range: Sa
     start,
     end,
     totalSales: orders.reduce((sum, order) => sum + revenueValue(order), 0),
+    excessReceived: orders.reduce((sum, order) => sum + (order.overpaidAmount ?? 0), 0),
     moneyIn: orders.reduce((sum, order) => sum + moneyInValue(order), 0) + legacyCollections.totalPeriodKES
       - legacyRefunds.reduce((sum,refund)=>sum+refund.amount,0),
     deliveryPayables: orders.reduce((sum, order) => sum + deliveryValue(order), 0),

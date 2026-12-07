@@ -46,3 +46,14 @@ export function reportStockState(state:unknown, proof:unknown, source:string):'C
   if(state==='REVIEW_REQUIRED' && proof===true) return state;
   throw new Error(`DBK-75 ${source} paid order stock/payment proof unresolved`);
 }
+
+/** Actual funds received and amounts credited to sales are different when overpaid.
+ * Excess is not business revenue or a delivery payable. This is not a balance
+ * of outstanding change: external excess returns are reconciled separately. */
+export function reportPaymentAmounts(order: {total:number;amountPaid:number;amountReceived?:number;refundedAmount:number;deliveryFee:number}) {
+  const cents=(value:number)=>Math.round(value*100);
+  const refunded=cents(order.refundedAmount);
+  const credited=Math.max(0,Math.min(cents(order.amountPaid),cents(order.total))-refunded);
+  const delivery=Math.min(Math.max(0,cents(order.deliveryFee)),credited);
+  return {moneyIn:Math.max(0,cents(order.amountReceived ?? order.amountPaid)-refunded)/100,delivery:delivery/100,revenue:(credited-delivery)/100};
+}

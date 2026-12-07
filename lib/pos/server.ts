@@ -11,7 +11,7 @@ import { dbk94JournalOnExistingOrder } from "@/lib/pos/dbk94-sales-movement";
 import { dbk94ProjectAfterCommit } from "@/lib/db/dbk94-project-sale-movements";
 import { dbk95AuditEnabled, dbk95AppendAudit, dbk95PosAuditEntry } from "@/lib/pos/dbk95-transaction-audit";
 import { dbk95ProjectAfterCommit } from "@/lib/db/dbk95-project-audits";
-import { manualPaymentBreakdown, toCents } from "@/lib/pos/manual-payment";
+import { manualPaymentBreakdown, toCents, assertNeonManualPaymentAllowed } from "@/lib/pos/manual-payment";
 import type { DBK68Delivery } from "@/lib/db/dbk68-daraja-core";
 import { hasVariants, variantStockTotal } from "@/lib/inventory/stock";
 import { adjustLocationBalance, findLocationBalance, locationOnHand, type LocationBalance } from "@/lib/inventory/location-stock";
@@ -2290,7 +2290,7 @@ export async function prepareDBK62ManualSale(input: PosSaleInput, seller: PosSel
   if (breakdown.balanceDue > 0 && input.manualPartialPaymentConfirmed !== true) {
     throw new Error("Confirm the outstanding balance on this partial payment.");
   }
-  if (breakdown.overpaidAmount > 0) throw new Error("DBK-62 does not yet support overpayments or change reconciliation.");
+  assertNeonManualPaymentAllowed(breakdown, input.manualOverpaymentConfirmed);
   const key = hashId(reference);
   const requestKey = `dbk62-manual-${key}`;
   const orderId = `dbk62.order.${key}`;
@@ -2298,7 +2298,7 @@ export async function prepareDBK62ManualSale(input: PosSaleInput, seller: PosSel
   const candidate = {
     requestKey,
     cashierConfirmed:true as const,
-    overpaymentApproved:false,
+    overpaymentApproved: breakdown.overpaidAmount > 0 && input.manualOverpaymentConfirmed === true,
     order:{orderId,orderNumber,channel:"POS" as const,storeId:seller.storeLocationId,sellerId:seller.id,
       currency:"KES" as const, discountMinor:toCents(discount.discountAmount,"discount"),
       deliveryMinor:toCents(delivery.deliveryFee,"delivery"),

@@ -86,15 +86,23 @@ export async function dbk62CreateRealManualSale(input:PosSaleInput,seller:PosSel
     ${JSON.stringify(payload)}::jsonb,${JSON.stringify(prepared.snapshot)}::jsonb) AS result`;
   const result=rows[0]?.result as Record<string,unknown>|undefined;
   if (!result || result.stockCommitted!==true) throw new Error('Neon POS sale did not commit atomically');
-  const persisted=await dbk62ReadRealOrder(prepared.candidate.order.orderId);
-  if (!persisted) throw new Error('Neon sale committed but receipt readback failed; reconcile before retrying');
-  const h=mapDBK62History(persisted);
+  let h: ReturnType<typeof mapDBK62History>;
+  try {
+    const persisted=await dbk62ReadRealOrder(prepared.candidate.order.orderId);
+    if (!persisted) throw new Error('Committed order was not returned');
+    h=mapDBK62History(persisted);
+  } catch (cause) {
+    // The atomic sale already committed. Any receipt query or mapper failure
+    // must reach the route's reconciliation response, not a generic retry.
+    console.error('[DBK62] Committed sale receipt readback failed', cause);
+    throw new Error('Neon sale committed but receipt readback failed; reconcile before retrying');
+  }
   return {
     orderId:h.id,orderNumber:h.orderNumber,receiptNumber:h.receiptNumber,
     reference:h.paymentReference,status:'completed',paymentStatus:h.paymentStatus,
     paymentChannel:h.paymentChannel,providerReceiptNumber:h.providerReceiptNumber,
     subtotal:h.subtotal,discountAmount:h.discountAmount,total:h.total,
-    amountPaid:h.amountPaid,balanceDue:h.balanceDue,cashTendered:h.cashTendered,
+    amountPaid:h.amountPaid,amountReceived:h.amountReceived,overpaidAmount:h.overpaidAmount,balanceDue:h.balanceDue,cashTendered:h.cashTendered,
     cashChangeDue:h.cashChangeDue,deliveryFee:h.deliveryFee,deliveryLocation:h.deliveryLocation,
     soldByName:h.soldByName,soldAt:h.soldAt,replayed:result.replayed===true,
     displayText:'Manual payment recorded against the cashier-confirmed reference; not independently verified with Safaricom.',

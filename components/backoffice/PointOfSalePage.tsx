@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 
 import { formatMoney } from "@/lib/money";
+import { formatPosPaymentAmount } from "@/lib/pos/manual-payment";
 import type { ProductVariant, StoreProduct } from "@/types/commerce";
 import { getPriceComparison, getQuantityUnitPrice, getWholesaleTier } from "@/lib/product-pricing";
 
@@ -59,6 +60,8 @@ type SaleResponse = {
   deliveryLocation?: string;
   displayText?: string;
   testMode?: boolean;
+  retryable?: boolean;
+  code?: string;
 };
 
 type SaleCompletion = {
@@ -381,6 +384,11 @@ export default function PointOfSalePage() {
   const manualReceivedCents = Math.round(Number(manualAmountReceived || 0) * 100);
   const manualRemaining = Math.max(0, totalCents - manualReceivedCents) / 100;
   const manualExcess = Math.max(0, manualReceivedCents - totalCents) / 100;
+  // Approval applies to the current basket/amount, not a later edited sale.
+  useEffect(() => {
+    setManualPartialPaymentConfirmed(false);
+    setManualOverpaymentConfirmed(false);
+  }, [totalCents, manualAmountReceived, manualPaymentReference]);
   const units = cart.reduce((sum, line) => sum + line.quantity, 0);
   const cartStockIssue = catalogStoreId === saleStoreId && saleStoreId
     ? cart.map((line) => {
@@ -554,11 +562,11 @@ export default function PointOfSalePage() {
         return;
       }
       if (!manualPartialPaymentConfirmed && manualRemaining > 0) {
-        setMessage(`This is a partial payment. Confirm the outstanding ${formatMoney(manualRemaining)} before recording it.`);
+        setMessage(`This is a partial payment. Confirm the outstanding ${formatPosPaymentAmount(manualRemaining)} before recording it.`);
         return;
       }
       if (!manualOverpaymentConfirmed && manualExcess > 0) {
-        setMessage(`This payment exceeds the sale by ${formatMoney(manualExcess)}. Confirm the excess will be reconciled with the customer.`);
+        setMessage(`This payment exceeds the sale by ${formatPosPaymentAmount(manualExcess)}. Confirm the excess will be reconciled with the customer.`);
         return;
       }
       if (!manualPaymentConfirmed) {
@@ -616,9 +624,18 @@ export default function PointOfSalePage() {
             variantId: line.variantId,
           })),
         }),
+      }).catch(() => {
+        throw new Error(`POS sale outcome could not be confirmed (connection interrupted). Check Sales History and the original payment before retrying. Do not request another payment. Request ID: ${requestId}`);
       });
-      const payload = (await response.json()) as SaleResponse;
-      if (!response.ok) throw new Error(payload.message || "POS sale failed.");
+      const payload = await response.json().catch(() => null) as SaleResponse | null;
+      if (!response.ok || !payload) {
+        const knownPrewriteFailure = payload?.code === "DBK109_CUTOVER_FREEZE" ||
+          payload?.code === "NEON_CUTOVER_NOT_ACTIVE" || payload?.code === "NEON_CUTOVER_NOT_READY";
+        if (!payload || (response.status >= 500 && payload.retryable !== true && !knownPrewriteFailure)) {
+          throw new Error(`POS sale outcome could not be confirmed (HTTP ${response.status}). Check Sales History and the original payment before retrying. Do not request another payment. Request ID: ${requestId}`);
+        }
+        throw new Error(payload.message || "POS sale failed.");
+      }
 
       if (paymentMethod === "manual") {
         setMessage(payload.displayText || "Manual payment recorded for reconciliation.");
@@ -713,7 +730,7 @@ export default function PointOfSalePage() {
             <ShoppingCart size={15} className="shrink-0" />
             <span className="whitespace-nowrap">{units} items</span>
             <span className="opacity-40">|</span>
-            <span className="truncate">{formatMoney(total)}</span>
+            <span className="truncate">{formatPosPaymentAmount(total)}</span>
           </button>
         </div>
       </header>
@@ -964,7 +981,7 @@ export default function PointOfSalePage() {
                         const product = products.find((item) => item.id === line.productId);
                         const tier = product ? getWholesaleTier(product) : null;
                         return tier && line.quantity >= tier.wholesaleMinQuantity
-                          ? <p className="mt-1 text-[9px] font-semibold uppercase tracking-[0.06em] text-[var(--brand-green)]">Wholesale price applied · {formatMoney(line.unitPrice)} each</p>
+                          ? <p className="mt-1 text-[9px] font-semibold uppercase tracking-[0.06em] text-[var(--brand-green)]">Wholesale price applied · {formatPosPaymentAmount(line.unitPrice)} each</p>
                           : null;
                       })()}
                     </div>
@@ -1014,7 +1031,7 @@ export default function PointOfSalePage() {
                         <Plus size={11} />
                       </button>
                     </div>
-                    <span className="text-xs font-bold tabular-nums">{formatMoney(line.unitPrice * line.quantity)}</span>
+                    <span className="text-xs font-bold tabular-nums">{formatPosPaymentAmount(line.unitPrice * line.quantity)}</span>
                   </div>
                 </div>
               ))
@@ -1154,7 +1171,7 @@ export default function PointOfSalePage() {
                 />
                 {discountAmount > 0 && (
                   <p className="text-[10px] text-[var(--muted)]">
-                    Discount <strong className="text-[var(--ink)]">-{formatMoney(discountAmount)}</strong> · New total {formatMoney(total)}
+                    Discount <strong className="text-[var(--ink)]">-{formatPosPaymentAmount(discountAmount)}</strong> · New total {formatPosPaymentAmount(total)}
                   </p>
                 )}
               </div>
@@ -1258,17 +1275,17 @@ export default function PointOfSalePage() {
                 <div className="grid gap-2 rounded-xl border hairline bg-[var(--paper-2)] p-3">
                   <input value={manualPaymentName} onChange={(event) => setManualPaymentName(event.target.value)} placeholder="Paid by / payer name" className="h-9 rounded-lg border hairline bg-white px-3 text-xs outline-none focus:border-[var(--brand-green)]" />
                   <input value={manualPaymentReference} onChange={(event) => setManualPaymentReference(event.target.value.toUpperCase())} placeholder="M-PESA code / payment reference" className="h-9 rounded-lg border hairline bg-white px-3 text-xs uppercase outline-none focus:border-[var(--brand-green)]" />
-                  <input type="number" min="0" step="0.01" value={manualAmountReceived} onChange={(event) => { setManualAmountReceived(event.target.value); setManualPartialPaymentConfirmed(false); setManualOverpaymentConfirmed(false); }} placeholder={`Amount received · ${formatMoney(total)}`} className="h-9 rounded-lg border hairline bg-white px-3 text-xs outline-none focus:border-[var(--brand-green)]" />
+                  <input type="number" min="0" step="0.01" value={manualAmountReceived} onChange={(event) => { setManualAmountReceived(event.target.value); setManualPartialPaymentConfirmed(false); setManualOverpaymentConfirmed(false); }} placeholder={`Amount received · ${formatPosPaymentAmount(total)}`} className="h-9 rounded-lg border hairline bg-white px-3 text-xs outline-none focus:border-[var(--brand-green)]" />
                   {Number(manualAmountReceived || 0) > 0 && manualRemaining > 0 && (
                     <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[10px] leading-4 text-amber-900">
                       <input type="checkbox" checked={manualPartialPaymentConfirmed} onChange={(event) => setManualPartialPaymentConfirmed(event.target.checked)} className="mt-0.5 size-4 shrink-0 accent-[var(--brand-green)]" />
-                      <span><strong>Partially paid:</strong> {formatMoney(manualRemaining)} is outstanding. I have checked the actual payment and confirm the customer still owes this balance.</span>
+                      <span><strong>Partially paid:</strong> {formatPosPaymentAmount(manualRemaining)} is outstanding. I have checked the actual payment and confirm the customer still owes this balance.</span>
                     </label>
                   )}
                   {Number(manualAmountReceived || 0) > 0 && manualExcess > 0 && (
                     <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[10px] leading-4 text-amber-900">
                       <input type="checkbox" checked={manualOverpaymentConfirmed} onChange={(event) => setManualOverpaymentConfirmed(event.target.checked)} className="mt-0.5 size-4 shrink-0 accent-[var(--brand-green)]" />
-                      <span><strong>Overpaid:</strong> {formatMoney(manualExcess)} received above sale total. This is not additional sales revenue and must be reconciled or returned.</span>
+                      <span><strong>Overpaid:</strong> {formatPosPaymentAmount(manualExcess)} received above sale total. This is not additional sales revenue. I confirm the excess must be reconciled or returned to the customer.</span>
                     </label>
                   )}
                   <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[10px] leading-4 text-amber-900">
@@ -1297,20 +1314,20 @@ export default function PointOfSalePage() {
               </div>
               {discountAmount > 0 && (
                 <div className="grid gap-1 border-t hairline pt-3 text-[10px] text-[var(--muted)]">
-                  <div className="flex justify-between"><span>Subtotal</span><span>{formatMoney(subtotal)}</span></div>
-                  <div className="flex justify-between"><span>Discount</span><span>-{formatMoney(discountAmount)}</span></div>
+                  <div className="flex justify-between"><span>Subtotal</span><span>{formatPosPaymentAmount(subtotal)}</span></div>
+                  <div className="flex justify-between"><span>Discount</span><span>-{formatPosPaymentAmount(discountAmount)}</span></div>
                 </div>
               )}
               {deliveryPayable > 0 && (
                 <div className="grid gap-1 border-t hairline pt-3 text-[10px] text-[var(--muted)]">
-                  <div className="flex justify-between"><span>Business revenue</span><span>{formatMoney(productRevenue)}</span></div>
-                  <div className="flex justify-between"><span>Delivery payable · {deliveryLocation || "Destination"}</span><span>{formatMoney(deliveryPayable)}</span></div>
+                  <div className="flex justify-between"><span>Business revenue</span><span>{formatPosPaymentAmount(productRevenue)}</span></div>
+                  <div className="flex justify-between"><span>Delivery payable · {deliveryLocation || "Destination"}</span><span>{formatPosPaymentAmount(deliveryPayable)}</span></div>
                 </div>
               )}
               <div className="dbk-metric flex flex-wrap items-baseline justify-between gap-2 border-t hairline pt-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-[var(--muted)]">Total to collect</span>
                 <span className="dbk-metric-value font-extrabold tracking-tight text-[var(--brand-green)]">
-                  {formatMoney(total)}
+                  {formatPosPaymentAmount(total)}
                 </span>
               </div>
 

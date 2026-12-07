@@ -101,6 +101,7 @@ export async function dbk63ListReconciliation(storeId?:string) {
         customerName:history.customerName,customerPhone:history.customerPhone,
         provider:'manual',channel:'POS',salesChannel:'POS',paymentMethod:'external',status:'completed',amount:minor/100,
         providerTransactionId:'',providerReceiptNumber:p.provider_reference,
+        overpaidAmount:p.payment_purpose==='INITIAL'?history.overpaidAmount:0,
         processedByName:history.soldByName,createdAt:new Date(p.recorded_at).toISOString(),
         paidAt:new Date(p.recorded_at).toISOString(),storeLocationId:history.storeLocationId,
         storeLocationName:history.storeLocationName,neonSource:true,

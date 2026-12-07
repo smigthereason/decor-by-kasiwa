@@ -64,6 +64,8 @@ export function mapDBK62History(row: RealNeonOrder) {
   const refunded=kes(row.refunded_minor ?? 0);
   const paid=kes(row.collected_minor);
   const total=kes(row.total_minor);
+  const excess=kes(row.overpaid_minor);
+  if (Math.round(excess*100)!==Math.max(0,Math.round(paid*100)-Math.round(total*100))) throw new Error('Invalid Neon excess payment');
   if (refunded>Math.min(paid,total)) throw new Error('Neon refunds exceed collected amount');
   const soldAt = new Date(row.created_at).toISOString();
   const initial = row.payments.find(p=>p.payment_purpose==='INITIAL');
@@ -75,10 +77,10 @@ export function mapDBK62History(row: RealNeonOrder) {
     receiptNumber:display.receiptNumber,
     customerName:display.customerName,customerPhone:display.customerPhone,customerEmail:display.customerEmail,
     salesChannel:'POS' as const,soldByName:display.sellerName,soldAt,
-    paymentStatus:refunded===paid && paid===total && refunded>0 ? 'refunded' : status,paymentChannel:'external',
+    paymentStatus:refunded===total && paid>=total && refunded>0 ? 'refunded' : status,paymentChannel:'external',
     subtotal:kes(row.subtotal_minor),discountAmount:kes(row.discount_minor),total:kes(row.total_minor),
-    amountPaid:kes(row.collected_minor),balanceDue:kes(row.balance_due_minor),
-    cashTendered:kes(row.collected_minor),cashChangeDue:kes(row.overpaid_minor),
+    amountPaid:Math.min(paid,total),amountReceived:paid,overpaidAmount:excess,balanceDue:kes(row.balance_due_minor),
+    cashTendered:0,cashChangeDue:0,
     deliveryFee:kes(row.delivery_minor),deliveryLocation:display.deliveryLocation,
     fulfilmentType:display.fulfilmentType === 'DELIVERY' ? 'DELIVERY' as const : 'IN_STORE' as const,
     deliveryAddress:display.deliveryAddress,
@@ -121,7 +123,7 @@ export function filterDBK62History<T extends ReturnType<typeof mapDBK62History>>
   }
   return orders.filter(o=>(!opts.storeId||o.storeLocationId===opts.storeId)
     && (!opts.cashier||o.soldByName===opts.cashier)
-    && (!q||[o.orderNumber,o.receiptNumber,o.paymentReference,o.customerName,o.customerPhone,
+    && (!q||[o.orderNumber,o.receiptNumber,o.paymentReference,o.providerReceiptNumber,o.customerName,o.customerPhone,
       ...o.lineItems.map(l=>l.name)].some(v=>v.toLowerCase().includes(q)))
     && Date.parse(o.soldAt)>=from && Date.parse(o.soldAt)<=to)
     .sort((a,b)=>b.soldAt.localeCompare(a.soldAt))
