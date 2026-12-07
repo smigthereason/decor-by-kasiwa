@@ -1,4 +1,5 @@
 import {learningSignal} from './dbk186-learning.mjs';
+import {minimiseLearningText} from './dbk192a-learning.mjs';
 /** DBK-36 dedicated PRODUCTION WhatsApp perimeter. Never connects to staging Neon.
  * All payments/stock are handled by the verified main-Vercel backend.
  * Public WhatsApp and checkout gates are OFF until official number onboarding.
@@ -115,7 +116,9 @@ async function receiveEc(req,env){
   const cutoff=String(env.DBK184_EC_MIN_TIMESTAMP||'');
   if(!/^\d{10}$/.test(cutoff))return reject(503,'cutover_config');
   const current=Math.floor(Date.now()/1000);
-  const clean=[], learning=[];
+  const clean=[], learning=[], silent=[];
+  const silentEnabled=env.DBK192A_SILENT_LEARNING_ENABLED==='YES'&&env.DBK186_PASSIVE_LEARNING_ENABLED==='YES'&&env.DBK36_META_PUBLIC_BOT==='NO';
+  const learningExcluded=new Set(String(env.DBK192A_LEARNING_EXCLUDED_NUMBERS||'').split(',').map(digits).filter(validPhone));
   const counts={received:events.length,invalidIdentity:0,notAllowed:0,invalidId:0,invalidTimestamp:0,preCutover:0,futureTimestamp:0,tooOld:0,unsupported:0};
   for(const m of events){
     const identity=String(d.event==='messages'?m?.from||'':m?.to||'');
@@ -133,7 +136,13 @@ async function receiveEc(req,env){
       const signal=learningSignal(m.text?.body,d.event==='messages'?'customer':'staff');
       if(signal)learning.push({...signal,id:m.id,timestamp:Number(timestamp)});
     }
-    if(!replyAllowed){counts.notAllowed++;continue;}
+    if(!replyAllowed){
+      if(silentEnabled&&!learningExcluded.has(identity)&&silent.length<24&&m.type==='text'&&learningSignal(m.text?.body,d.event==='messages'?'customer':'staff')){
+        const text=minimiseLearningText(m.text?.body);
+        if(text)silent.push({id:m.id,identity,timestamp:Number(timestamp),direction:d.event==='messages'?'customer':'staff',text});
+      }
+      counts.notAllowed++;continue;
+    }
     const before=clean.length;
     if(d.event==='messages'){
       if(m.type==='text'&&typeof m.text?.body==='string'&&m.text.body.trim())clean.push({id:m.id,from:identity,timestamp,type:'text',text:{body:m.text.body.slice(0,500)},context:m.context?.id?{id:String(m.context.id).slice(0,210)}:undefined});
@@ -159,7 +168,24 @@ async function receiveEc(req,env){
       console.info('DBK186_CAPTURE_ACCEPTED',{count:learning.length});
     }catch{console.warn('DBK186_CAPTURE_FAILED',{reason:'relay'});}
   };
-  if(!clean.length){await capture();return ack('filtered',counts);}
+  // Independent best-effort learning path; never forward an identity, raw event or action.
+  const captureSilent=async()=>{
+    if(!silent.length||!env.DBK36_WA_PRODUCTION_BRIDGE_SECRET||env.DBK36_WA_PRODUCTION_BRIDGE_SECRET.length<32)return;
+    try{
+      for(let i=0;i<silent.length;i+=12){
+        const examples=await Promise.all(silent.slice(i,i+12).map(async ({id,identity,timestamp,direction,text})=>({
+          key:await sign('dbk192a-event',id,env.DBK36_WA_PRODUCTION_BRIDGE_SECRET),
+          // Daily UTC rotation deliberately prevents persistent customer profiles.
+          thread:await sign('dbk192a-thread-'+Math.floor(timestamp/86400),identity,env.DBK36_WA_PRODUCTION_BRIDGE_SECRET),
+          timestamp,direction,text
+        })));
+        const res=await relay(JSON.stringify({purpose:'dbk192a-learning',phoneId,examples}),'/api/whatsapp/production-silent-learning',env,{},3000);
+        if(!res.ok){console.warn('DBK192A_CAPTURE_FAILED',{status:res.status});return;}
+      }
+      console.info('DBK192A_CAPTURE_ACCEPTED',{count:silent.length});
+    }catch{console.warn('DBK192A_CAPTURE_FAILED',{reason:'relay'});}
+  };
+  if(!clean.length){await Promise.all([capture(),captureSilent()]);return ack('filtered',counts);}
   console.info('DBK184_EC_INGRESS',{event,...counts,forwarded:clean.length});
   // Send bounded, independently idempotent batches. Return failure if any batch was not durable.
   try{
@@ -170,7 +196,7 @@ async function receiveEc(req,env){
       const response=await result.json().catch(()=>null);
       console.info('DBK184_EC_RELAY',{event,status:result.status,accepted:typeof response?.accepted==='number'?response.accepted:null});
     }
-    await capture();
+    await Promise.all([capture(),captureSilent()]);
     return Response.json({received:true,queued:true},{headers:cache});
   }catch{return reject(503,'relay_exception');}
 }
@@ -305,6 +331,12 @@ export default {
   },
   async scheduled(event,env){
     if(!configured(env))return;
+    // Retention remains active when capture is switched off. Failure must not affect commerce jobs.
+    if(event.cron==='*/30 * * * *'){
+      try{const res=await relay('{"purpose":"dbk192a-purge"}','/api/whatsapp/production-silent-learning',env,{},3000);
+        if(!res.ok)console.warn('DBK192A_PURGE_FAILED',{status:res.status});
+      }catch{console.warn('DBK192A_PURGE_FAILED',{reason:'relay'});}
+    }
     if(event.cron==='*/30 * * * *'&&env.DBK36_PRODUCTION_CATALOGUE_REFRESH_ENABLED==='YES'){
       const res=await relay('{"job":"catalogue"}','/api/whatsapp/production-catalogue',env);
       if(!res.ok)throw new Error('DBK36_PRODUCTION_CATALOGUE_REFRESH_DEFERRED');
