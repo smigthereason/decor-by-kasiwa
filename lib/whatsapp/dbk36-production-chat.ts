@@ -22,7 +22,7 @@ import {deliveryPaymentsEnabled,fulfilmentConfirmed,type FulfilmentOrder} from '
 import {quantityEdits} from './dbk183k-cart-quantity';
 import {searchPublicStorefront} from './dbk183g-catalogue-tools';
 import {getLearnedGuidance} from './dbk195-learning-guidance';
-import {explicitQuantityRequest,colourOptions,matchesColour,broadFlowerEnquiry} from './dbk195-natural-request';
+import {explicitQuantityRequest,colourOptions,matchesColour,broadFlowerEnquiry,unidentifiedSocialProduct,referencedQuantityPrice,chosenNaturalDesign} from './dbk195-natural-request';
 
 /** Native production-Neon WhatsApp chat. It deliberately does NOT import
  * staging browse-flow, cart-store, processor, or staging database helpers. */
@@ -305,6 +305,12 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
       return String(rows[0]?.message_text||'');}catch{return '';}
   };
+  if(!visual&&unidentifiedSocialProduct(originalText)&&!supportReference(text)){
+    const guidance=await getLearnedGuidance();
+    const photoFirst=guidance.some(g=>g.cue==='photo');
+    const swahili=/\b(?:niliona|sijui|kwa)\b/i.test(originalText);
+    return reply(swahili?(photoFirst?'Sawa 😊 Unaweza nitumia screenshot ya hiyo bidhaa? Nitaangalia kama tunayo.':'Unaweza nidescribe vile inakaa ama unitumie screenshot? Nitaangalia kama tunayo.'):(photoFirst?'Could you send me a screenshot of the product? I’ll check our catalogue.':'Could you describe it or send me a screenshot? I’ll check our catalogue.'));
+  }
   if(!visual&&sharedProductLink(text)&&!supportReference(text))return reply('Thanks for sharing the link 😊 Please send a screenshot of the product or describe what it looks like, and I’ll check our catalogue for you.');
   if(!visual&&linkAvailabilityFollowup(text)&&/Thanks for sharing the link|Please send a screenshot of the product/.test(await previousReply()))return reply('Please send a screenshot or the product name so I can check availability.');
   if(!visual&&reviewFollowup(text,conversation[0]?.staff_review_reason)){
@@ -636,7 +642,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const pairing=pairingSuggestion(item,c.lines.map(l=>l.item.id),products);
     return reply(`${wording} ${safe(item.name)}${variant?` (${safe(variant.label)})`:''} ${currentQty===qty?'to':'in'} your cart — ${money(unit*currentQty)}.${saving}${pairing}\n\n${cartSummary(c)}\n\n${natural?(/^(?:nataka|naomba)/i.test(originalText)?'Utaendelea kushop ama uko ready kuagiza?':'Would you like to keep shopping or place your order?'):CART_MENU}`);
   }
-  async function show(items:SaleItem[],photoOffer=false,browse:BrowseContext|null=null,similar=false,colours=false):Promise<Answer>{
+  async function show(items:SaleItem[],photoOffer=false,browse:BrowseContext|null=null,similar=false,colours=false,retainNaturalRequest=false):Promise<Answer>{
     await clearPending();
     await clearPurchase();
     if(!items.length){
@@ -646,7 +652,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       }
       return reply(NO_MATCH+' If you have a photo, send it here and I’ll check.');
     }
-    await db`INSERT INTO public.dbk155_wa_shortlists(wa_id,product_ids,browse_context) VALUES(${waId},${JSON.stringify(items.map(p=>p.id))}::jsonb,${browse?JSON.stringify(browse):null}::jsonb)
+    await db`INSERT INTO public.dbk155_wa_shortlists(wa_id,product_ids,browse_context) VALUES(${waId},${JSON.stringify(items.map(p=>p.id))}::jsonb,${browse?JSON.stringify(retainNaturalRequest?browse:{...browse,naturalRequest:undefined}):null}::jsonb)
       ON CONFLICT(wa_id) DO UPDATE SET product_ids=excluded.product_ids,browse_context=excluded.browse_context,updated_at=now()`;
     await db`INSERT INTO public.dbk36_wa_carts(wa_id,last_viewed_product_id) VALUES(${waId},${items[0].id})
       ON CONFLICT(wa_id) DO UPDATE SET last_viewed_product_id=excluded.last_viewed_product_id,updated_at=now()`;
@@ -712,7 +718,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     const found=browseCandidates(query,products);
     if(!advance&&!photo&&identity.length===1&&!browseInStock(identity[0]))await flagReview('Stock verification');
-    const state:BrowseContext=prior?{...prior,photo:prior.photo||photo}:{query:query.slice(0,150),category:found.category,seen:[],asked:false,photo,...(terms.length?{terms:terms.slice(0,8)}:{})};
+    const state:BrowseContext=prior?{...prior,naturalRequest:undefined,photo:prior.photo||photo}:{query:query.slice(0,150),category:found.category,seen:[],asked:false,photo,...(terms.length?{terms:terms.slice(0,8)}:{})};
     const extraCandidates=photo||!found.items.length?discoveryCandidates([query,...(state.terms||[])],products,products.length):[];
     const all=[...identity.filter(p=>browseInStock(p)),...confirmed.filter(p=>browseInStock(p)&&products.some(x=>x.id===p.id)),...found.items,...extraCandidates].filter((p,i,a)=>a.findIndex(x=>x.id===p.id)===i);
     if(photo&&!confirmed.length&&!advance&&!state.seen.length)all.sort((a,b)=>Number(!!(b.imageUrl||b.variantOptions?.some(v=>v.imageUrl)))-Number(!!(a.imageUrl||a.variantOptions?.some(v=>v.imageUrl))));
@@ -872,6 +878,72 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(moreProducts(text))return reply('Which product category would you like to browse?');
   }
 
+  async function completeNaturalSelection(item:SaleItem,qty:number,colour:string|null,swahili:boolean):Promise<Answer>{
+    if(item.variants){
+      const options=colourOptions(item,await variantOptions(item),colour).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=qty);
+      if(!options.length){await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;return reply(swahili?`Sijathibitisha stock ya ${qty} ${safe(item.name)}${colour?' ('+colour+')':''}.`:`I can't confirm stock for ${qty} ${safe(item.name)}${colour?' ('+colour+')':''}. Nothing has been added.`);}
+      await show([item]);
+      if(options.length===1)return addItem(item,qty,options[0],true);
+      await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=${item.id},pending_variant_quantity=${qty},pending_variant_ids=${JSON.stringify(options.slice(0,8).map(v=>v.id))}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
+      await clearPurchase();return describe(item,options.slice(0,8),qty);
+    }
+    await show([item]);return addItem(item,qty,undefined,true);
+  }
+  async function naturalPriceOptions(items:SaleItem[],qty:number,colour:string|null){
+    const lines:string[]=[];
+    for(const item of items){
+      const options=item.variants?colourOptions(item,await variantOptions(item),colour).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=qty):(!colour||matchesColour(item.name,colour))&&item.stockQuantity!==null&&item.stockQuantity>=qty?[{label:'',price:item.price}]:[];
+      if(!options.length){lines.push(`${safe(item.name)}: stock for ${qty} not confirmed`);continue;}
+      for(const v of options.slice(0,4)){
+        const unit=whatsappQuantityUnitPrice(item,qty,v.price);
+        lines.push(`${safe(item.name)}${v.label?' ('+safe(v.label)+')':''}: ${qty} × ${money(unit)} = ${money(Math.round(unit*100)*qty/100)}${unit<v.price?' (wholesale)':''}`);
+      }
+    }
+    return lines.join('\n');
+  }
+  // Reuse the existing shortlist JSON; no schema change. An ambiguous request
+  // expires after 15 minutes and cannot alter an active payment or infer consent.
+  if(!visual){
+    const qtyQuestion=referencedQuantityPrice(originalText);
+    const pendingSelection=purchaseFollowup(text);
+    const possiblySelecting=pendingSelection!==null||purchaseWords||/^SELECT \d{1,2}$|^ADD(?: |$)/.test(cmd);
+    const prior=qtyQuestion!==null||possiblySelecting||/^[\p{L}\p{N} .'-]{4,100}$/u.test(originalText)?await readBrowse():null;
+    const n=prior?.state?.naturalRequest;
+    const pending=n&&n.expiresAt>Date.now()&&n.expiresAt<=Date.now()+15*60*1000&&prior&&prior.ids.length>1&&prior.ids.length<=4?n:null;
+    const items=pending&&prior?prior.ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p):[];
+    const recentClarification=pending&&/^(?:Sawa, unataka|You'd like|Kwa hizo|For those|Which design did you mean\?)/i.test(await previousReply());
+    if(qtyQuestion!==null){
+      if(!fresh)return reply('I need to check current prices and stock first. Nothing has changed.');
+      if(qtyQuestion<1||qtyQuestion>20)return reply('Please choose a quantity between 1 and 20.');
+      if(pending&&recentClarification){
+        if(conversation[0]?.staff_review_reason==='Wholesale enquiry')return reply('Our team needs to confirm your wholesale rate first. No payment has been requested.');
+        if(qtyQuestion!==pending.quantity)return reply(`You asked for ${pending.quantity} earlier. Please confirm the design and new quantity together so I don’t change your order by mistake.`);
+        if(!prior||items.length!==prior.ids.length)return reply('Some options have changed. Please tell me which design you want so I can recheck it.');
+        return reply((pending.swahili?`Kwa hizo ${qtyQuestion}:`:`For those ${qtyQuestion}:`)+`\n${await naturalPriceOptions(items,qtyQuestion,pending.colour)}\n${pending.swahili?'Unaprefer design gani?':'Which design would you prefer?'} Nothing has been added.`);
+      }
+      const current=await cart(waId,products);
+      const line=prior?.ids.length===1&&current.lines.find(l=>l.item.id===prior.ids[0]&&l.quantity===qtyQuestion);
+      if(line)return reply(`${line.label}: ${qtyQuestion} × ${money(line.subtotalMinor/100/qtyQuestion)} = ${money(line.subtotalMinor/100)}. Would you like to order these?`);
+      return reply(`Which product do you mean? I’ll check the price for ${qtyQuestion}.`);
+    }
+    if(pending&&recentClarification&&prior&&items.length===prior.ids.length){
+      const chosen=chosenNaturalDesign(originalText,items);
+      if(chosen){
+        if(conversation[0]?.staff_review_reason==='Wholesale enquiry')return reply('Our team needs to confirm your wholesale rate first. No payment has been requested.');
+        if(!fresh)return reply('I need to check current stock first. Nothing has been added.');
+        if(!bsuidOnly){const o=await productionCustomerOrder(waId);if(o&&['starting','prompt_sent','review_required'].includes(String(o.status)))return paymentStatus();}
+        return completeNaturalSelection(chosen,pending.quantity,pending.colour,pending.swahili);
+      }
+    }
+    // Never fall through to the old ADD/SELECT flow for an unresolved named
+    // quantity request. Its implicit quantity of one would lose the customer’s
+    // original quantity and could select a different colour.
+    const staleNamedChoice=n&&prior?.ids.length&&chosenNaturalDesign(originalText,prior.ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p));
+    if(n&&(possiblySelecting||staleNamedChoice)&&!explicitQuantityRequest(originalText)){
+      if(pendingSelection?.kind==='reject'){await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;return reply('No problem. What would you prefer instead?');}
+      return reply(pending&&recentClarification?`Which design did you mean? Please tell me its name so I keep your requested ${pending.quantity} items.`:'Please confirm the product name, colour and quantity again so I can check the current options.');
+    }
+  }
   const explicitOrder=!visual?explicitQuantityRequest(originalText):null;
   const namedOrder=['CHECKOUT','CHECK OUT','PICKUP','PAY','PAY_PHONE','PAY_OTHER_PHONE','ADD'].includes(cmd)||/^ADD \d+$/.test(cmd)?null:namedOrderRequest(text);
   const wholesaleReview=conversation[0]?.staff_review_reason==='Wholesale enquiry';
@@ -888,23 +960,27 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const {query,quantity:qty,colour,swahili}=explicitOrder;
     if(qty<1||qty>20)return reply(swahili?'Chagua quantity kati ya 1 na 20.':'Please choose a quantity between 1 and 20.');
     const candidates=namedOrderCandidates(query,products);
-    const matching=candidates.filter(p=>!colour||matchesColour(p.name,colour)||(p.variantOptions||[]).some(v=>matchesColour(v.label,colour)));
+    let matching=candidates.filter(p=>!colour||matchesColour(p.name,colour)||(p.variantOptions||[]).some(v=>matchesColour(v.label,colour)));
+    // The immediately preceding flower browse narrows an unqualified request;
+    // do not exclude explicitly requested lights, vines or other product forms.
+    const prior=await readBrowse();
+    if(prior.state?.category==='flowers'&&/flowers|maua/i.test(await previousReply())&&!/\b(?:lights?|led|vines?|rattan|vases?|wrappers?|diffusers?)\b/i.test(query)){
+      const flowerIds=new Set(browseCandidates('flowers',products).items.map(p=>p.id));
+      // A product-family filter alone is not permission to choose a design.
+      // If multiple true matches remain, keep asking rather than guessing.
+      matching=matching.filter(p=>flowerIds.has(p.id));
+    }
     if(matching.length!==1){
-      await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;
       const label=safe((colour?colour+' ':'')+query);
-      if(matching.length>1)return reply(swahili?`Sawa, unataka ${label} ${qty}. Unamaanisha ${matching.slice(0,4).map(p=>safe(p.name)).join(' ama ')}?`:`You'd like ${qty} ${label}. Which design: ${matching.slice(0,4).map(p=>safe(p.name)).join(' or ')}?`);
+      if(matching.length>1){
+        const shown=matching.slice(0,4);
+        await show(shown,false,{query,category:prior.state?.category==='flowers'?'flowers':null,seen:shown.map(p=>p.id),asked:true,photo:false,naturalRequest:{quantity:qty,colour,swahili,expiresAt:Date.now()+15*60*1000}},false,false,true);
+        return reply(swahili?`Sawa, unataka ${label} ${qty}. Unaprefer ${shown.map(p=>safe(p.name)).join(' ama ')}?`:`You'd like ${qty} ${label}. Which design: ${shown.map(p=>safe(p.name)).join(' or ')}?`);
+      }
+      await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;
       return reply(swahili?`Nimekuelewa, unataka ${label} ${qty}. Sijaweza kuthibitisha hiyo option. Unaweza nitumia picha yake?`:`You'd like ${qty} ${label}. I couldn't verify that exact option. Could you send a photo?`);
     }
-    const item=matching[0];
-    if(item.variants){
-      const options=colourOptions(item,await variantOptions(item),colour).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=qty);
-      if(!options.length){await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;return reply(swahili?`Sijathibitisha stock ya ${qty} ${safe(item.name)}${colour?' ('+colour+')':''}.`:`I can't confirm stock for ${qty} ${safe(item.name)}${colour?' ('+colour+')':''}. Nothing has been added.`);}
-      await show([item]);
-      if(options.length===1)return addItem(item,qty,options[0],true);
-      await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=${item.id},pending_variant_quantity=${qty},pending_variant_ids=${JSON.stringify(options.slice(0,8).map(v=>v.id))}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
-      await clearPurchase();return describe(item,options.slice(0,8),qty);
-    }
-    await show([item]);return addItem(item,qty,undefined,true);
+    return completeNaturalSelection(matching[0],qty,colour,swahili);
   }
   if(!visual&&fresh&&broadFlowerEnquiry(originalText)&&browseCandidates('flowers',products).items.some(browseInStock)){
     const guidance=await getLearnedGuidance();

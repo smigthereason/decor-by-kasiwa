@@ -119,7 +119,7 @@ function validCategory(value:string){return value.length>0&&value.length<=60&&/^
 function categoryMatches(category:string,p:SalesProduct){
   // Specific product families must match the title, not broad wall-decor metadata.
   if(category==='photo mounting hooks')return /\b(?:photo|picture|portrait) mounting hooks?\b|\b(?:big|small) invisible hooks?\b/i.test(p.name);
-  if(category==='flowers')return !/\b(?:vases?|wrappers?|wrapping|pots?|planters?|stands?)\b/i.test(p.name)&&/\b(?:flowers?|blossoms?|roses?|tulips?|orchids?|delphinium|eucalyptus|peonies|hydrangeas?)\b/i.test(p.name);
+  if(category==='flowers')return !/\b(?:vases?|wrappers?|wrapping|pots?|planters?|stands?|lights?|led|diffusers?|fragrance|perfume)\b/i.test(p.name)&&/\b(?:flowers?|blossoms?|roses?|tulips?|orchids?|delphinium|eucalyptus|peonies|hydrangeas?)\b/i.test(p.name);
   if(category==='wrappers')return /\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i.test(p.name);
   if(category==='laminated')return /\blaminat(?:ed|ion|ing)\b/i.test(p.name);
   const alias=browseTypes.find(([name])=>name===category)?.[1];
@@ -175,11 +175,13 @@ export function browseCandidates(query:string,products:SalesProduct[]){
   return {category,categoryOnly,exact,items:[...exact,...ranked.map(x=>x.p)].filter((p,i,a)=>a.findIndex(x=>x.id===p.id)===i)};
 }
 const catalogueSkuForBrowse=(s:string)=>/\bDBK-[A-Z0-9]+(?:-[A-Z0-9]+)+\b/i.test(s);
-export type BrowseContext={query:string;category:string|null;seen:string[];asked:boolean;photo:boolean;terms?:string[]};
+export type BrowseContext={query:string;category:string|null;seen:string[];asked:boolean;photo:boolean;terms?:string[];naturalRequest?:{quantity:number;colour:string|null;swahili:boolean;expiresAt:number}};
 export function parseBrowseContext(raw:unknown):BrowseContext|null{
   if(!raw||typeof raw!=='object')return null;
   const v=raw as BrowseContext;
   if(typeof v.query!=='string'||v.query.length>150||!(v.category===null||typeof v.category==='string'&&validCategory(v.category))||!Array.isArray(v.seen)||v.seen.length>20000||!v.seen.every(id=>typeof id==='string'&&id.length<=180)||typeof v.asked!=='boolean'||typeof v.photo!=='boolean'||v.terms!==undefined&&(!Array.isArray(v.terms)||v.terms.length>8||!v.terms.every(t=>typeof t==='string'&&t.length<=150)))return null;
+  const n=v.naturalRequest;
+  if(n!==undefined&&(!n||!Number.isSafeInteger(n.quantity)||n.quantity<1||n.quantity>20||!(n.colour===null||typeof n.colour==='string'&&/^(?:white|black|cream|beige|brown|grey|gray|gold|silver|red|pink|green|blue|yellow|purple|orange)$/.test(n.colour))||typeof n.swahili!=='boolean'||!Number.isSafeInteger(n.expiresAt)))return null;
   return v;
 }
 export const moreProducts=(t:string)=>/^(?:(?:show|send|give) (?:me )?)?(?:other|more|next)(?: (?:ones|options|products|items|page|[\p{L}\p{N} &'-]{1,60}))?[.!?]*$/iu.test(t.trim());

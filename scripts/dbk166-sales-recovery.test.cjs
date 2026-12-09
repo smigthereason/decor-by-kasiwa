@@ -533,3 +533,32 @@ test('DBK195 observed clarification cue actually changes a pilot shopping reply,
  const h2=harness(dbk195Flowers,{learningRows:[{cue:'clarify',groups:2}]});assert.match(await h2.say('Mko na flowers'),/Delphinium/);
  }finally{keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});}
 });
+
+const dbk196Cherry=[
+ {id:'bunches',name:'Cherry Blossom Flowers Bunches',slug:'cherry-blossom-flowers',price:450,wholesalePrice:350,wholesaleMinQuantity:5,stockQuantity:20,variants:true,variantOptions:[{id:'pink55',label:'pink / 55cm',price:450,stockQuantity:10},{id:'white55',label:'white / 55cm',price:450,stockQuantity:10}]},
+ {id:'led',name:'LED Cherry Blossom Lights',slug:'cherry-blossom-lights',price:600,stockQuantity:10,variants:true,variantOptions:[{id:'pinkled',label:'Pink',price:600,stockQuantity:10}]},
+ {id:'rattan',name:'1.6M Cherry Blossom LED Rattan',slug:'cherry-blossom-led-rattan',price:1100,stockQuantity:10,variants:true,variantOptions:[{id:'pinkrattan',label:'Pink',price:1100,stockQuantity:10}]},
+ {id:'vines',name:'2.1M Cherry Blossom Vines – Artificial Hanging Décor',slug:'cherry-blossom-vines',price:800,stockQuantity:12,variants:true,variantOptions:[{id:'pinkvine',label:'Pink',price:800,stockQuantity:10}]},
+ {id:'diffuser',name:'Dried Flowers Reed Diffuser',slug:'reed-diffuser',price:800,stockQuantity:12,variants:false},
+ {id:'delphinium2',name:'Delphinium Flower Bunch',slug:'delphinium-flower-bunch',price:600,stockQuantity:12,variants:false}
+];
+test('DBK196 live flower context excludes lights and diffusers; ambiguous request retains pink and five for pricing and explicit selection',async()=>{
+ const h=harness(dbk196Cherry);const list=await h.say('Mko na flowers?');assert.doesNotMatch(list,/LED Cherry Blossom Lights|LED Rattan|Reed Diffuser/);
+ const clarification=await h.say('Nataka pink cherry blossom. Nipee tano');assert.match(clarification,/pink cherry blossom 5/);assert.match(clarification,/Flowers Bunches/);assert.match(clarification,/Vines/);assert.doesNotMatch(clarification,/LED|Rattan/);assert.equal(h.cart().length,0);
+ const quote=await h.say('Hizo tano ni how much?');assert.match(quote,/pink \/ 55cm.*5 × KES 350 = KES 1,750 \(wholesale\)/);assert.match(quote,/Vines.*5 × KES 800 = KES 4,000/);assert.doesNotMatch(quote,/white \/ 55cm|LED/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+ const added=await h.say('Flowers Bunches');assert.match(added,/added 5 × Cherry Blossom Flowers Bunches \(pink \/ 55cm\)/);assert.match(added,/Cart total: KES 1,750/);assert.deepEqual(h.cart(),[{product_id:'bunches',quantity:5,variant_id:'pink55'}]);
+ assert.match(await h.say('Hizo tano ni how much?'),/5 × KES 350 = KES 1,750/);assert.equal(h.stats().calls,0);
+});
+test('DBK196 Instagram unknown product uses eligible photo guidance ahead of generic search',async()=>{
+ const keys=['DBK195_LEARNED_STYLE_ENABLED','DBK192A_SILENT_LEARNING_ENABLED','DBK186_PASSIVE_LEARNING_ENABLED'];const old=keys.map(k=>process.env[k]);try{for(const k of keys)process.env[k]='YES';
+ const h=harness(dbk196Cherry,{learningRows:[{cue:'photo',groups:9}]});h.setCart();const a=await h.answer('Niliona flowers kwa Instagram lakini sijui jina');assert.match(a.reply,/nitumia screenshot/);assert.doesNotMatch(a.reply,/alternatives|describe|KES/);assert.equal(a.images,undefined);assert.equal(h.stats().modelCalls,0);assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);
+ const h2=harness(dbk196Cherry,{learningRows:[{cue:'photo',groups:1}]});assert.match(await h2.say('Niliona flowers kwa Instagram lakini sijui jina'),/nidescribe.*screenshot/);
+ }finally{keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});}
+});
+test('DBK196 explicit light request overrides flower context; mismatched pricing quantity never silently changes cart',async()=>{
+ const h=harness(dbk196Cherry);await h.say('Mko na flowers?');const light=await h.say('Nataka pink cherry blossom lights. Nipee tano');assert.match(light,/added 5 × LED Cherry Blossom Lights/);assert.equal(h.cart()[0].product_id,'led');assert.equal(h.stats().calls,0);
+ const h2=harness(dbk196Cherry);await h2.say('Mko na flowers?');await h2.say('Nataka pink cherry blossom. Nipee tano');assert.match(await h2.say('Hizo tatu ni how much?'),/confirm the design and new quantity/);assert.equal(h2.cart().length,0);assert.equal(h2.stats().calls,0);
+});
+test('DBK196 an ambiguous named request cannot be converted to a legacy quantity-one cart mutation',async()=>{
+ for(const phrase of ['1','yes','5','add to cart']){const h=harness(dbk196Cherry);await h.say('Mko na flowers?');await h.say('Nataka pink cherry blossom. Nipee tano');const r=await h.say(phrase);assert.match(r,/Which design|confirm the product|Which product/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}
+});
