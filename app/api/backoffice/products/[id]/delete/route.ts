@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { getApiStaff } from '@/lib/auth/api-authorization';
 import { dbk109MaintenanceDecision } from '@/lib/db/dbk109-maintenance';
-import { dbk189DeletionEnabled, dbk189DeletionPreview, dbk189DeleteStock, dbk189DeletedScopes } from '@/lib/db/dbk189-catalogue-deletion';
+import { dbk189DeletionEnabled, dbk189DeletionPreview, dbk189DeleteStock, dbk189DeletedScopes, dbk194aUnusedVariantSince } from '@/lib/db/dbk189-catalogue-deletion';
 import { serverClient } from '@/sanity/lib/serverClient';
 
 export const dynamic='force-dynamic';
@@ -36,8 +36,18 @@ async function handle(request:NextRequest,context:{params:Promise<{id:string}>},
       if (product.dbk189Deleted||product.dbk189CreateFinished===false||product.dbk151Pending) return conflict('DBK189_REGISTRATION_PENDING','Finish product registration or variant allocation before deleting.');
       if (body.revision!==product._rev) return conflict('DBK189_REVISION_CHANGED','Product changed. Reopen the confirmation to review the latest stock.');
       if (Number(product.reserved||0)>0) return conflict('DBK189_RESERVED_STOCK','This product has reserved stock. Resolve the outstanding order before deleting.');
-      // Legacy Sanity order snapshots and references are retained. Do not delete an item still awaiting settlement/fulfilment.
-      const pending=await serverClient.fetch<number>(`count(*[_type=='commerceOrder' && count(lineItems[(product._ref==$productId || productId==$productId) && ($scope=='*' || !defined(variantId) || variantId=='' || variantId==$scope)])>0 && !(status in ['delivered','cancelled']) && !(paymentStatus in ['failed','refunded'])])`,{productId,scope},{cache:'no-store'});
+      // Only ambiguous, fully paid legacy POS snapshots that predate a pristine
+      // incremental variant may be ignored for that variant. Explicit matches,
+      // whole-product deletion, other channels, and unknown dates stay protected.
+      const unusedSince=scope!=='*'&&preview.before.length===1&&preview.before[0].variantId===scope&&preview.before[0].locationId==='__UNALLOCATED__'&&preview.before[0].onHand===0&&preview.before[0].incoming===0
+        ?await dbk194aUnusedVariantSince(productId,scope):null;
+      const pending=await serverClient.fetch<number>(`count(*[_type=='commerceOrder' && !(status in ['delivered','cancelled']) && !(paymentStatus in ['failed','refunded']) && (
+        count(lineItems[(product._ref==$productId || productId==$productId) && ($scope=='*' || variantId==$scope)])>0 ||
+        (count(lineItems[(product._ref==$productId || productId==$productId) && (!defined(variantId) || variantId=='')])>0 &&
+          !coalesce(defined($unusedSince) && salesChannel=='POS' && paymentStatus=='paid' && balanceDue==0 &&
+            dateTime(_createdAt)<dateTime($unusedSince) && dateTime(_updatedAt)<dateTime($unusedSince),false))
+      )])`,{productId,scope,unusedSince},{cache:'no-store'});
+      if (!Number.isSafeInteger(pending)||pending<0) throw new Error('DBK194A_LEGACY_DEPENDENCY_UNCONFIRMED');
       if (pending>0) return conflict('DBK189_LEGACY_ORDER','This item belongs to an outstanding order. Finish or cancel it before deletion.');
       await dbk189DeleteStock({productId,scope,actorId:staff.customerId,actorName:staff.customerName,role:staff.role,before:body.before});
       stockCommitted=true;

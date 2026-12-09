@@ -14,6 +14,26 @@ export async function dbk189DeletionPreview(productId:string, scope:string):Prom
   if (!Array.isArray(before) || !before.length || before.some(r=>!Number.isSafeInteger(r.onHand)||!Number.isSafeInteger(r.incoming))) throw new Error('DBK189_STOCK_IDENTITY_MISSING');
   return {before:before as DeletionBalance[],replayed:Boolean(rows[0]?.prior)};
 }
+// DBK194A: a pristine incremental variant has exactly one empty registration row.
+// updated_at is not an immutable birth date. Only use it as a conservative cutoff
+// when the retained stock and allocation ledgers show no subsequent use, and an
+// older sibling exists. Never relax the atomic Neon outstanding-checkout guard.
+export async function dbk194aUnusedVariantSince(productId:string,scope:string):Promise<string|null> {
+  if(scope==='*') return null;
+  requirePinnedInventoryDatabase();
+  const rows=await getNeonSql()`SELECT CASE WHEN
+    COUNT(*)=1 AND COUNT(*) FILTER (WHERE location_id='__UNALLOCATED__' AND on_hand=0 AND incoming=0)=1
+    AND NOT EXISTS(SELECT 1 FROM public.dbk51_stock_operations WHERE product_id=${productId} AND variant_id=${scope})
+    AND NOT EXISTS(SELECT 1 FROM public.dbk151_variant_allocations WHERE product_id=${productId})
+    AND NOT EXISTS(SELECT 1 FROM public.dbk189_catalogue_deletions WHERE product_id=${productId} AND variant_scope IN ('*',${scope}))
+    AND EXISTS(SELECT 1 FROM public.dbk51_stock_balances sibling WHERE sibling.product_id=${productId}
+      AND sibling.variant_id NOT IN ('','__UNALLOCATED_VARIANT__',${scope})
+      AND sibling.updated_at < (SELECT MIN(b.updated_at) FROM public.dbk51_stock_balances b WHERE b.product_id=${productId} AND b.variant_id=${scope}))
+    THEN to_char(MIN(updated_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ELSE NULL END AS unused_since
+    FROM public.dbk51_stock_balances WHERE product_id=${productId} AND variant_id=${scope}`;
+  const cutoff=rows[0]?.unused_since;
+  return typeof cutoff==='string' && Number.isFinite(Date.parse(cutoff)) && Date.parse(cutoff)<Date.now()?cutoff:null;
+}
 export async function dbk189DeletedScopes(productId:string):Promise<string[]> {
   requirePinnedInventoryDatabase();
   const rows=await getNeonSql()`SELECT variant_scope FROM public.dbk189_catalogue_deletions WHERE product_id=${productId}`;
