@@ -18,8 +18,8 @@ export function checkoutIntent(text:string,waId:string):'CHECKOUT'|'PICKUP'|'PAY
 // Generic shopping intent is never permission to send an STK request.
 export function wantsCheckout(text:string):boolean{
   if(text.includes('?'))return false;
-  const t=norm(text).replace(/^(?:hi|hello|hey)(?: kasiwa)? /,'').replace(/^please /,'').replace(/ (?:please|now)$/,'');
-  return /^(?:i (?:want|need) (?:pay|pya|apy)|i (?:want|need) to (?:pya|apy)|checkout|check out|buy|lipa(?: (?:hii|hizi))?|lipia(?: (?:hii|hizi))?|nataka (?:kulipa|kulipia)(?: (?:hii|hizi|order|bidhaa|order yangu))?|(?:i (?:want|need|would like) to|i'd like to|let me) pay(?: for (?:it|this|that|these|them|this item|these items|my order|the order|this order|my cart))?|pay(?: for (?:it|this|that|these|them|my order|the order|my cart))?)$/.test(t);
+  const t=norm(text).replace(/^(?:hi|hello|hey)(?: kasiwa)? /,'').replace(/^(?:please|sawa|okay|ok) /,'').replace(/ (?:please|now|tafadhali)$/,'');
+  return /^(?:i (?:want|need) (?:pay|pya|apy)|i (?:want|need) to (?:pya|apy)|checkout|check out|buy|lipa(?: (?:hii|hizi|hiyo|hizo))?|lipia(?: (?:hii|hizi|hiyo|hizo))?|nataka (?:kulipa|kulipia)(?: (?:hii|hizi|hiyo|hizo|order|bidhaa|order yangu))?|(?:i (?:want|need|would like) to|i'd like to|let me) pay(?: for (?:it|this|that|these|them|this item|these items|my order|the order|this order|my cart))?|pay(?: for (?:it|this|that|these|them|my order|the order|my cart))?)$/.test(t);
 }
 export function wantsSelectedPurchase(text:string):boolean{
   return !text.includes('?')&&/^(?:(?:i (?:want|need|would like) to|i'd like to|let me) (?:buy|get|purchase|take)(?: (?:it|this|that|this one|that one|these|them))?|nataka (?:kununua|kuchukua)(?: (?:hii|hizi|hiyo))?|nataka hii|nataka hizi)$/.test(norm(text).replace(/ (?:please|now)$/,''));

@@ -4,6 +4,7 @@ const products=[product,{id:'rose35',name:'3.5 Cm Rose Petals',slug:'rose-35',pr
 function harness(extra=[],config={}){let catalogue=[...products,...extra];let syncedAt=config.stale?new Date(Date.now()-7200000).toISOString():new Date().toISOString();let order=null,abandoned=null,cartRows=[],shortlist=[],browseContext=null,viewed=null,pending=null,pendingVariant=null,deliveryContext=null,review=null,last='',mode='bot',calls=0,quotes=0,modelCalls=0,reviewCalls=0;const cache=new Map();
   const db=async(parts,...v)=>{const q=parts.join('?');
     if(q.includes('FROM public.dbk64_online_orders o')){assert.match(q,/customerPhone/);assert.match(q,/LIMIT 2/);assert.equal(v[0],wa);return (config.onlineOrders||[]).filter(o=>o.owner===wa&&(!v[1]||o.order_number.toUpperCase()===v[1]||String(o.reference||'').toUpperCase()===v[1]));}
+    if(q.includes('FROM public.dbk192a_learning_examples'))return config.learningRows||[];
     if(q.includes('SELECT mode'))return [{mode,delivery_context:deliveryContext,staff_review_reason:review}];
     if(q.includes('SET delivery_context=NULL')){deliveryContext=null;if(review==='Delivery quote')review=null;return [];}
     if(q.includes('SET delivery_context=')){deliveryContext=JSON.parse(v[0]);if(review!=='Wholesale enquiry')review=deliveryContext.method?'Delivery quote':review==='Delivery quote'?null:review;return [];}
@@ -503,4 +504,32 @@ test('DBK187 quantity with no selected product or unavailable stock never search
 test('DBK187 actual checkout preserves quantity and delivery total, and only explicit assent initiates payment',async()=>{
  const flags={DBK183K_STANDARD_DELIVERY_PAYMENTS:'YES',DBK_INVENTORY_BACKEND:'neon',DBK62_POS_BACKEND:'neon',DBK103_WA_NEON_STOCK_ENABLED:'YES',DBK36_WA_AUTO_STOCK_ENABLED:'YES',DBK136_WA_UNIFIED_WORKFLOW:'YES'};const old=Object.fromEntries(Object.keys(flags).map(k=>[k,process.env[k]]));Object.assign(process.env,flags);
  try{const h=harness([dbk187Cherry,dbk187Candles]);await h.say('I want pink cherry blossom lights');await h.say('I want this one',{query:null,productSlug:dbk187Cherry.slug});await h.say('5 PCs');const added=await h.say('pink');assert.match(added,/Cart total: KES 1,500/);assert.match(added,/Just tell me what you’d like to do/);assert.match(await h.say('I want to pay'),/KES 1,500/);assert.match(await h.say('Kathiani, Machakos'),/Products: KES 1,500. Delivery: KES 200. Total: KES 1,700/);assert.equal(h.stats().calls,0);assert.match(await h.say('Yes'),/KES 1,700/);assert.equal(h.stats().calls,1);assert.equal(h.order().cart_snapshot[0].quantity,5);}finally{for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+});
+
+const dbk195Flowers=[
+ {id:'cherry',name:'Cherry Blossom Flowers Bunches',slug:'cherry',price:350,stockQuantity:10,variants:true,variantOptions:[{id:'pink',label:'Pink',price:350,stockQuantity:6},{id:'white',label:'White',price:350,stockQuantity:4}]},
+ {id:'flower-vase',name:'Long Flower Vase',slug:'flower-vase',price:500,stockQuantity:8,variants:false},
+ {id:'flower-wrap',name:'Ombre Flower Wrappers',slug:'flower-wrap',price:100,stockQuantity:8,variants:false},
+ {id:'delphinium',name:'Delphinium Flower Bunch',slug:'delphinium',price:600,stockQuantity:8,variants:false}
+];
+test('DBK195 explicit pink cherry blossom and tano override old flower shortlist without payment',async()=>{
+ const h=harness(dbk195Flowers);await h.say('Mko na flowers');
+ const result=await h.say('Nataka pink cherry blossom. Nipee tano');
+ assert.match(result,/added 5 × Cherry Blossom Flowers Bunches \(Pink\)/);assert.match(result,/Cart total: KES 1,750/);assert.doesNotMatch(result,/1\. Place my order/);
+ assert.deepEqual(h.cart(),[{product_id:'cherry',quantity:5,variant_id:'pink'}]);assert.equal(h.stats().calls,0);
+ const quote=await h.say('Sawa, nataka kulipia hizo');assert.match(quote,/Your order total is KES 1,750/);assert.equal(h.stats().calls,0);
+});
+test('DBK195 flower discovery excludes accessories and unknown colour never changes basket',async()=>{
+ const h=harness(dbk195Flowers);const flowers=await h.say('Mko na flowers');assert.match(flowers,/Delphinium/);assert.doesNotMatch(flowers,/Long Flower Vase|Ombre Flower Wrappers/);
+ const result=await h.say('Nataka purple cherry blossom. Nipee tano');assert.match(result,/purple cherry blossom/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+});
+test('DBK195 insufficient requested colour stock cannot silently switch colour or quantity',async()=>{
+ const h=harness(dbk195Flowers);const result=await h.say('Nataka white cherry blossom. Nipee tano');assert.match(result,/stock/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+});
+test('DBK195 observed clarification cue actually changes a pilot shopping reply, not just a dashboard count',async()=>{
+ const keys=['DBK195_LEARNED_STYLE_ENABLED','DBK192A_SILENT_LEARNING_ENABLED','DBK186_PASSIVE_LEARNING_ENABLED'];const old=keys.map(k=>process.env[k]);
+ try{for(const key of keys)process.env[key]='YES';
+ const h=harness(dbk195Flowers,{learningRows:[{cue:'clarify',groups:5}]});assert.match(await h.say('Mko na flowers'),/Kuna aina fulani/);assert.match(await h.say('Show me options'),/Delphinium/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+ const h2=harness(dbk195Flowers,{learningRows:[{cue:'clarify',groups:2}]});assert.match(await h2.say('Mko na flowers'),/Delphinium/);
+ }finally{keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});}
 });

@@ -21,6 +21,8 @@ import {CART_MENU,REMOVE_MENU,customerAlias,cartMenuSelection,supportReference,e
 import {deliveryPaymentsEnabled,fulfilmentConfirmed,type FulfilmentOrder} from './dbk183k-delivery';
 import {quantityEdits} from './dbk183k-cart-quantity';
 import {searchPublicStorefront} from './dbk183g-catalogue-tools';
+import {getLearnedGuidance} from './dbk195-learning-guidance';
+import {explicitQuantityRequest,colourOptions,matchesColour,broadFlowerEnquiry} from './dbk195-natural-request';
 
 /** Native production-Neon WhatsApp chat. It deliberately does NOT import
  * staging browse-flow, cart-store, processor, or staging database helpers. */
@@ -612,7 +614,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const clearPurchase=async()=>{await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=NULL,pending_purchase_stage=NULL WHERE wa_id=${waId} AND pending_purchase_stage IS NOT NULL`;};
   const offer=(item:SaleItem,unit:number,stock:number|null)=>{const tier=getWholesaleTier(item);return tier&&tier.wholesalePrice<unit&&stock!==null&&stock>=tier.wholesaleMinQuantity&&tier.wholesaleMinQuantity<=20?` · Buy ${tier.wholesaleMinQuantity}+ at ${money(tier.wholesalePrice)} each`:'';};
   const describe=(item:SaleItem,options:SalesVariant[],qty?:number)=>({reply:`${qty?`Sure, ${qty} × ${safe(item.name)}. Here are the available options:`:`Great choice! ${safe(item.name)} has options:`}\n\n${options.map((v,i)=>`${i+1}. ${safe(v.label)} — ${money(v.price)}${offer(item,v.price,v.stockQuantity)}`).join('\n')}\n\nWhich would you like?`,images:options.flatMap((v,i)=>v.imageUrl?[{url:v.imageUrl,caption:`${i+1}. ${safe(v.label)} — ${money(v.price)}${offer(item,v.price,v.stockQuantity)}`}]:[])});
-  async function addItem(item:SaleItem,qty:number,variant?:SalesVariant):Promise<Answer>{
+  async function addItem(item:SaleItem,qty:number,variant?:SalesVariant,natural=false):Promise<Answer>{
     const stock=variant?variant.stockQuantity:item.stockQuantity;
     if(stock===null||stock<qty){await flagReview('Stock verification');return reply('That quantity is not currently confirmed in stock. I’ve asked our sales team to check it. Would you like another option meanwhile?');}
     if(!bsuidOnly)await cancelProductionQuote(waId);
@@ -632,7 +634,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const currentQty=Number(up[0].quantity);
     const wording=currentQty===qty?`I've added ${qty} ×`:`You already have ${currentQty} ×`;
     const pairing=pairingSuggestion(item,c.lines.map(l=>l.item.id),products);
-    return reply(`${wording} ${safe(item.name)}${variant?` (${safe(variant.label)})`:''} ${currentQty===qty?'to':'in'} your cart — ${money(unit*currentQty)}.${saving}${pairing}\n\n${cartSummary(c)}\n\n${CART_MENU}`);
+    return reply(`${wording} ${safe(item.name)}${variant?` (${safe(variant.label)})`:''} ${currentQty===qty?'to':'in'} your cart — ${money(unit*currentQty)}.${saving}${pairing}\n\n${cartSummary(c)}\n\n${natural?(/^(?:nataka|naomba)/i.test(originalText)?'Utaendelea kushop ama uko ready kuagiza?':'Would you like to keep shopping or place your order?'):CART_MENU}`);
   }
   async function show(items:SaleItem[],photoOffer=false,browse:BrowseContext|null=null,similar=false,colours=false):Promise<Answer>{
     await clearPending();
@@ -832,6 +834,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
   }
   if(/^(?:😅|🙄|nkt+|not among (?:these|those)|none of (?:these|those)|none of them|not the one)[.!?]*$/iu.test(text.trim())){const {state}=await readBrowse();if(state)return browsePage(state.query,state,state.photo,[],false,true);}
+  if(!visual&&/^(?:yes[,. ]+)?(?:show(?: me)?(?: (?:some|the))? options|options|nikushow options|nionyeshe|ni show|show me|show us|show me flowers)[.!?]*$/i.test(originalText)&&['Yes, tunazo flowers 😊 Kuna aina fulani unatafuta ama nikushow options?','Yes, we have flowers 😊 Are you looking for a particular type, or would you like to see some options?'].includes(await shoppingReply()))return browsePage('flowers');
   if(!visual&&(productSizeRequest(text)||productOptionsRequest(text)||productCustomizationRequest(text)||explicitProductChoice(text))){
     const {ids}=await readBrowse();
     const choices=ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p);
@@ -869,13 +872,47 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(moreProducts(text))return reply('Which product category would you like to browse?');
   }
 
+  const explicitOrder=!visual?explicitQuantityRequest(originalText):null;
   const namedOrder=['CHECKOUT','CHECK OUT','PICKUP','PAY','PAY_PHONE','PAY_OTHER_PHONE','ADD'].includes(cmd)||/^ADD \d+$/.test(cmd)?null:namedOrderRequest(text);
   const wholesaleReview=conversation[0]?.staff_review_reason==='Wholesale enquiry';
   if(wholesaleReview&&!visual&&/^(?:retail|retail please|i want retail|buy at retail|i prefer retail)$/i.test(text)){
     await db`UPDATE public.dbk36_wa_conversations SET staff_review_reason=NULL,updated_at=now() WHERE wa_id=${waId} AND staff_review_reason='Wholesale enquiry'`;
     return reply('Retail pricing confirmed. What would you like to order?');
   }
-  if(wholesaleReview&&!visual&&(namedOrder||['PAY','PAY_PHONE','PICKUP','CHECKOUT','CHECK OUT'].includes(cmd)||/^ADD(?: |$)/.test(cmd)||purchaseFollowup(text)?.kind==='quantity'||purchaseFollowup(text)?.kind==='accept'))return reply('Our team needs to confirm your wholesale rate and quantities first. I can still show catalogue products at retail prices. If you want to order at retail instead, tell me “retail please”. No payment has been requested.');
+  if(wholesaleReview&&!visual&&(explicitOrder||namedOrder||['PAY','PAY_PHONE','PICKUP','CHECKOUT','CHECK OUT'].includes(cmd)||/^ADD(?: |$)/.test(cmd)||purchaseFollowup(text)?.kind==='quantity'||purchaseFollowup(text)?.kind==='accept'))return reply('Our team needs to confirm your wholesale rate and quantities first. I can still show catalogue products at retail prices. If you want to order at retail instead, tell me “retail please”. No payment has been requested.');
+  // Explicit new product + quantity outranks the old shortlist, but never
+  // payment or support. Resolve only verified, unambiguous catalogue identities.
+  if(explicitOrder){
+    if(!fresh)await recoverCatalogue();
+    if(!fresh)return reply('I need to check current stock first. Nothing has been added.');
+    const {query,quantity:qty,colour,swahili}=explicitOrder;
+    if(qty<1||qty>20)return reply(swahili?'Chagua quantity kati ya 1 na 20.':'Please choose a quantity between 1 and 20.');
+    const candidates=namedOrderCandidates(query,products);
+    const matching=candidates.filter(p=>!colour||matchesColour(p.name,colour)||(p.variantOptions||[]).some(v=>matchesColour(v.label,colour)));
+    if(matching.length!==1){
+      await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;
+      const label=safe((colour?colour+' ':'')+query);
+      if(matching.length>1)return reply(swahili?`Sawa, unataka ${label} ${qty}. Unamaanisha ${matching.slice(0,4).map(p=>safe(p.name)).join(' ama ')}?`:`You'd like ${qty} ${label}. Which design: ${matching.slice(0,4).map(p=>safe(p.name)).join(' or ')}?`);
+      return reply(swahili?`Nimekuelewa, unataka ${label} ${qty}. Sijaweza kuthibitisha hiyo option. Unaweza nitumia picha yake?`:`You'd like ${qty} ${label}. I couldn't verify that exact option. Could you send a photo?`);
+    }
+    const item=matching[0];
+    if(item.variants){
+      const options=colourOptions(item,await variantOptions(item),colour).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=qty);
+      if(!options.length){await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;return reply(swahili?`Sijathibitisha stock ya ${qty} ${safe(item.name)}${colour?' ('+colour+')':''}.`:`I can't confirm stock for ${qty} ${safe(item.name)}${colour?' ('+colour+')':''}. Nothing has been added.`);}
+      await show([item]);
+      if(options.length===1)return addItem(item,qty,options[0],true);
+      await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=${item.id},pending_variant_quantity=${qty},pending_variant_ids=${JSON.stringify(options.slice(0,8).map(v=>v.id))}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
+      await clearPurchase();return describe(item,options.slice(0,8),qty);
+    }
+    await show([item]);return addItem(item,qty,undefined,true);
+  }
+  if(!visual&&fresh&&broadFlowerEnquiry(originalText)&&browseCandidates('flowers',products).items.some(browseInStock)){
+    const guidance=await getLearnedGuidance();
+    if(guidance.some(g=>g.cue==='clarify')){
+      await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;
+      return reply(/^(?:mko|mna)/i.test(originalText)?'Yes, tunazo flowers 😊 Kuna aina fulani unatafuta ama nikushow options?':'Yes, we have flowers 😊 Are you looking for a particular type, or would you like to see some options?');
+    }
+  }
   const namedAdd=/^(?:please )?add (?:the |a |an )?(.+?) to (?:my |the )?cart[.!]?$/i.exec(text);
   if(namedAdd&&!visual){
     if(wholesaleReview)return reply('Our team needs to confirm wholesale pricing first. Reply “retail please” if you want retail prices.');

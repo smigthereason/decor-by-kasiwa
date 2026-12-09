@@ -119,6 +119,7 @@ function validCategory(value:string){return value.length>0&&value.length<=60&&/^
 function categoryMatches(category:string,p:SalesProduct){
   // Specific product families must match the title, not broad wall-decor metadata.
   if(category==='photo mounting hooks')return /\b(?:photo|picture|portrait) mounting hooks?\b|\b(?:big|small) invisible hooks?\b/i.test(p.name);
+  if(category==='flowers')return !/\b(?:vases?|wrappers?|wrapping|pots?|planters?|stands?)\b/i.test(p.name)&&/\b(?:flowers?|blossoms?|roses?|tulips?|orchids?|delphinium|eucalyptus|peonies|hydrangeas?)\b/i.test(p.name);
   if(category==='wrappers')return /\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i.test(p.name);
   if(category==='laminated')return /\blaminat(?:ed|ion|ing)\b/i.test(p.name);
   const alias=browseTypes.find(([name])=>name===category)?.[1];
@@ -160,7 +161,7 @@ export function browseCandidates(query:string,products:SalesProduct[]){
   const scoped=products.filter(p=>browseInStock(p)||(p.variants?!(p.variantOptions||[]).length||(p.variantOptions||[]).some(v=>v.stockQuantity===null):p.stockQuantity===null));
   const dimensions=(s:string)=>(s.toLowerCase().match(/\b\d+(?:\.\d+)?\s*(?:mm|cm|m|inch(?:es)?)\b/g)||[]).map(v=>v.replace(/\s/g,'').replace(/inches$/,'inch'));
   const requestedDimensions=dimensions(clean);
-  const exact=relevantProducts(clean,scoped,scoped.length).filter(p=>!category||!['wrappers','laminated','photo mounting hooks'].includes(category)||categoryMatches(category,p)).filter(p=>requestedDimensions.every(d=>dimensions([p.name,...(p.variantOptions||[]).map(v=>v.label)].join(' ')).includes(d)));
+  const exact=relevantProducts(clean,scoped,scoped.length).filter(p=>!category||!['flowers','wrappers','laminated','photo mounting hooks'].includes(category)||categoryMatches(category,p)).filter(p=>requestedDimensions.every(d=>dimensions([p.name,...(p.variantOptions||[]).map(v=>v.label)].join(' ')).includes(d)));
   if(!category||explicitPaperSizes(clean).length||requestedDimensions.length||catalogueSkuForBrowse(clean))return {category,categoryOnly:false,exact,items:exact};
   const pattern=browseTypes.find(([name])=>name===category)?.[1];
   const categoryOnly=pattern?!clean.replace(pattern,'').replace(/\b(?:the|a|an|some|all|other|more|please)\b/gi,'').trim():discoveryWords(clean).every(w=>discoveryWords(category).includes(w));
