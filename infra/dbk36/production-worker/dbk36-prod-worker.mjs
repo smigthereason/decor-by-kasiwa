@@ -1,5 +1,5 @@
 import {learningSignal} from './dbk186-learning.mjs';
-import {minimiseLearningText} from './dbk192a-learning.mjs';
+import {minimiseLearningText,minimiseContextText} from './dbk192a-learning.mjs';
 /** DBK-36 dedicated PRODUCTION WhatsApp perimeter. Never connects to staging Neon.
  * All payments/stock are handled by the verified main-Vercel backend.
  * Public WhatsApp and checkout gates are OFF until official number onboarding.
@@ -141,7 +141,7 @@ async function receiveEc(req,env){
     }
     if(!replyAllowed){
       if(silentEnabled&&!learningExcluded.has(identity)&&silent.length<24&&m.type==='text'&&learningSignal(m.text?.body,d.event==='messages'?'customer':'staff')){
-        const text=minimiseLearningText(m.text?.body);
+        const text=env.DBK197_CONTEXT_LEARNING_ENABLED==='YES'?minimiseContextText(m.text?.body):minimiseLearningText(m.text?.body);
         if(text)silent.push({id:m.id,identity,timestamp:Number(timestamp),direction:d.event==='messages'?'customer':'staff',text});
       }
       counts.notAllowed++;if(!humanInbox)continue;
@@ -350,6 +350,9 @@ export default {
       try{const res=await relay('{"purpose":"dbk192a-purge"}','/api/whatsapp/production-silent-learning',env,{},3000);
         if(!res.ok)console.warn('DBK192A_PURGE_FAILED',{status:res.status});
       }catch{console.warn('DBK192A_PURGE_FAILED',{reason:'relay'});}
+      try{const res=await relay('{"job":"purge-context"}','/api/whatsapp/production-learning-analysis',env,{},3000);
+        if(!res.ok)console.warn('DBK197_PURGE_DEFERRED',{status:res.status});
+      }catch{console.warn('DBK197_PURGE_DEFERRED',{reason:'relay'});}
     }
     if(event.cron==='*/30 * * * *'&&env.DBK36_PRODUCTION_CATALOGUE_REFRESH_ENABLED==='YES'){
       const res=await relay('{"job":"catalogue"}','/api/whatsapp/production-catalogue',env);
@@ -363,6 +366,13 @@ export default {
     if(event.cron==='*/5 * * * *'&&env.DBK36_PRODUCTION_RECONCILE_ENABLED==='YES'){
       const res=await relay('{"job":"recover"}','/api/whatsapp/production-reconcile',env);
       if(!res.ok)throw new Error('DBK36_PRODUCTION_RECONCILIATION_DEFERRED');
+    }
+    // The analysis job is bounded, signed, and never shares a commerce queue.
+    // It runs after the existing scheduled duties and cannot fail them.
+    if(event.cron==='*/5 * * * *'&&env.DBK197_CONTEXT_LEARNING_ENABLED==='YES'&&env.DBK192A_SILENT_LEARNING_ENABLED==='YES'&&env.DBK186_PASSIVE_LEARNING_ENABLED==='YES'&&env.DBK36_META_PUBLIC_BOT==='NO'&&testPhones(env).length>0){
+      try{const res=await relay('{"job":"learn-context"}','/api/whatsapp/production-learning-analysis',env,{},50000);
+        if(!res.ok)console.warn('DBK197_ANALYSIS_DEFERRED',{status:res.status});
+      }catch{console.warn('DBK197_ANALYSIS_DEFERRED',{reason:'relay'});}
     }
   },
 };

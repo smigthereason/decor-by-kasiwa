@@ -30,7 +30,7 @@ test('invalid signature, old event, history, images, payment and contact message
 }));
 test('learning failure remains silent and acknowledges regular customers',async()=>mocked(async calls=>{const r=await worker.fetch(request(),env);assert.equal(r.status,200);assert.equal((await r.json()).queued,false);assert.equal(examples(calls).length,1);assertNoCommerce(calls);},true));
 test('minimiser preserves useful language, masks unknown words and amounts, validates on server',()=>{assert.equal(minimiseLearningText('Hi dear, nataka vase 250, Jane'), 'hi dear nataka vase [redacted] [redacted]');assert.equal(minimiseLearningText('John Doe'),null);assert.equal(minimiseLearningText('Hi please send PIN 1234'),null);assert.equal(validMinimisedText('hi dear Jane'),false);assert.equal(validMinimisedText('hi dear 250'),false);assert.equal(validMinimisedText('hi dear [redacted]'),true);});
-test('retention cron runs even with capture disabled and preserves existing catalogue schedule',async()=>mocked(async calls=>{await worker.scheduled({cron:'*/30 * * * *'},{...env,DBK192A_SILENT_LEARNING_ENABLED:'NO',DBK36_PRODUCTION_CATALOGUE_REFRESH_ENABLED:'YES'});assert.equal(calls[0].body.purpose,'dbk192a-purge');assert.ok(calls[1].url.endsWith('/production-catalogue'));},true));
+test('retention cron runs even with capture disabled and preserves existing catalogue schedule',async()=>mocked(async calls=>{await worker.scheduled({cron:'*/30 * * * *'},{...env,DBK192A_SILENT_LEARNING_ENABLED:'NO',DBK36_PRODUCTION_CATALOGUE_REFRESH_ENABLED:'YES'});assert.equal(calls[0].body.purpose,'dbk192a-purge');assert.ok(calls[1].url.endsWith('/production-learning-analysis'));assert.deepEqual(calls[1].body,{job:'purge-context'});assert.ok(calls[2].url.endsWith('/production-catalogue'));},true));
 test('signed outbound request for non-pilot remains forbidden with silent learning on',async()=>mocked(async calls=>{
  const body=JSON.stringify({to:other,text:'Hello'}),stamp=String(now()),signature=createHmac('sha256',env.DBK36_WA_PRODUCTION_BRIDGE_SECRET).update(stamp+'.'+body).digest('hex');
  const r=await worker.fetch(new Request('https://worker.example/__dbk36/send',{method:'POST',body,headers:{'content-type':'application/json','x-dbk36-timestamp':stamp,'x-dbk36-signature':signature}}),env);assert.equal(r.status,403);assert.equal(calls.length,0);
@@ -39,4 +39,14 @@ test('daily group rotates across UTC midnight without altering identity or pilot
  const boundary=Math.floor(now()/86400)*86400,config={...env,DBK184_EC_MIN_TIMESTAMP:String(boundary-60)};
  await worker.fetch(request('messages',{...m,timestamp:String(boundary-1)}),config);await worker.fetch(request('messages',{...m,id:'wamid.after123456789',timestamp:String(boundary+1)}),config);
  const [a,b]=examples(calls).map(c=>c.body.examples[0]);assert.notEqual(a.thread,b.thread);assertNoCommerce(calls);
+}));
+test('DBK197 expanded capture preserves useful context but no identity or raw amount',async()=>mocked(async calls=>{
+ await worker.fetch(request('messages',{...m,text:{body:'Actually nataka white, nipee tano.'}}),{...env,DBK197_CONTEXT_LEARNING_ENABLED:'YES'});
+ assert.equal(examples(calls)[0].body.examples[0].text,'actually nataka white , nipee tano .');assertNoCommerce(calls);
+}));
+test('DBK197 scheduled analysis only runs with explicit pilot and learning gates',async()=>mocked(async calls=>{
+ for(const settings of [{},{DBK197_CONTEXT_LEARNING_ENABLED:'YES',DBK36_META_PUBLIC_BOT:'YES'},{DBK197_CONTEXT_LEARNING_ENABLED:'YES',DBK186_PASSIVE_LEARNING_ENABLED:'NO'}])await worker.scheduled({cron:'*/5 * * * *'},{...env,...settings});
+ assert.equal(calls.filter(c=>c.body.job==='learn-context').length,0);
+ await worker.scheduled({cron:'*/5 * * * *'},{...env,DBK197_CONTEXT_LEARNING_ENABLED:'YES'});
+ assert.equal(calls.filter(c=>c.body.job==='learn-context'&&c.url.endsWith('/production-learning-analysis')).length,1);
 }));

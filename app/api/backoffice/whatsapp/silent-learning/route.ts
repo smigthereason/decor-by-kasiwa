@@ -1,12 +1,13 @@
 import {NextRequest,NextResponse} from 'next/server';
 import {getApiStaff} from '@/lib/auth/api-authorization';
 import {silentLearningEnabled,shadowEnabled,reviewExamples,shadowContext} from '@/lib/whatsapp/dbk192a-learning';
+import {contextLearningSummary} from '@/lib/whatsapp/dbk197-context-learning';
 import {answerKnowledge} from '@/lib/whatsapp/dbk155-knowledge';
 export const runtime='nodejs';export const dynamic='force-dynamic';
 const out=(body:unknown,status=200)=>NextResponse.json(body,{status,headers:{'Cache-Control':'no-store, private','X-Content-Type-Options':'nosniff'}});
 export async function GET(){try{
  const staff=await getApiStaff(['ADMIN']);if(!staff.ok)return out({error:'ACCESS_DENIED'},staff.status);
- const enabled=silentLearningEnabled();return out({enabled,shadow:shadowEnabled(),...(enabled?await reviewExamples():{counts:{messages:0,threads:0,staff:0},rows:[]})});
+ const enabled=silentLearningEnabled();return out({enabled,shadow:shadowEnabled(),contextLearning:await contextLearningSummary(),...(enabled?await reviewExamples():{counts:{messages:0,threads:0,staff:0},rows:[]})});
 }catch{return out({error:'LEARNING_UNAVAILABLE'},503);}}
 // On-demand informational shadow preview only. No customer-facing send or transaction functions.
 export async function POST(req:NextRequest){try{

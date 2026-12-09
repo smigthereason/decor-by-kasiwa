@@ -31,11 +31,11 @@ export function referencedQuantityPrice(text:string){
  const m=/^(?:hizo|hizi|those|these|the)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|moja|mbili|tatu|nne|tano|sita|saba|nane|tisa|kumi)\s+(?:ni\s+)?(?:how much|bei gani|ni ngapi|cost how much)$/i.exec(t)||/^how much (?:for|are) (?:the |these |those )?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|moja|mbili|tatu|nne|tano|sita|saba|nane|tisa|kumi)$/i.exec(t);
  return m?purchaseFollowup(m[1])?.quantity??null:null;
 }
-// Match only a literal whole-word fragment of an option already offered.
-// Never use fuzzy matching or a model decision to select a pending purchase.
+// Match a unique whole-word fragment of an already offered option, normalising
+// ordinary singular/plural spellings. Never use a fuzzy match to mutate a cart.
 export function chosenNaturalDesign(text:string,items:SalesProduct[]){
  if(/[?]|\b(?:not|no|instead|except|or|and|pay|checkout|cancel|remove|sio|hapana)\b/i.test(text))return null;
- const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+ const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim().split(/\s+/).map(w=>w.length>4?w.replace(/ies$/,'y').replace(/(ch|sh|ss|x)es$/,'$1').replace(/([^s])s$/,'$1'):w).join(' ');
  const query=norm(text.replace(/^(?:nataka|naomba|i want|i'll take|the)\s+/i,''));
  if(query.length<4||/^(?:yes|sawa|okay|hizo|hizi|this|that|both|them|those|these|more|options|flowers?|maua|colour|color|white|black|cream|beige|brown|grey|gray|gold|silver|red|pink|green|blue|yellow|purple|orange)$/.test(query))return null;
  const matching=items.filter(p=>(' '+norm(p.name)+' ').includes(' '+query+' '));
