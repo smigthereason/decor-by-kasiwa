@@ -19,6 +19,10 @@ async function handle(request:NextRequest,context:{params:Promise<{id:string}>},
   const scope=write?body?.scope:request.nextUrl.searchParams.get('scope')||'*';
   if (typeof scope!=='string'||(scope!=='*'&&!/^[A-Za-z0-9._-]{1,100}$/.test(scope))||scope==='__UNALLOCATED_VARIANT__') return respond({message:'Invalid product or variant selection.'},400);
   let stockCommitted=false;
+  const conflict=(code:string,message:string)=>{
+    console.warn('[DBK189] deletion conflict',{productId,scope,code});
+    return respond({code,message},409);
+  };
   try {
     const product=await readProduct(productId);
     if (!product) return respond({message:'Product not found.'},404);
@@ -29,12 +33,12 @@ async function handle(request:NextRequest,context:{params:Promise<{id:string}>},
     if (!write) return respond({scope,revision:product._rev,name:product.name, ...preview});
     if (body?.confirmed!==true||!Array.isArray(body.before)||typeof body.revision!=='string') return respond({message:'Review the stock quantities and confirm deletion.'},400);
     if (!preview.replayed) {
-      if (product.dbk189Deleted||product.dbk189CreateFinished===false||product.dbk151Pending) return respond({message:'Finish product registration or variant allocation before deleting.'},409);
-      if (body.revision!==product._rev) return respond({message:'Product changed. Reopen the confirmation to review the latest stock.'},409);
-      if (Number(product.reserved||0)>0) return respond({message:'This product has reserved stock. Resolve the outstanding order before deleting.'},409);
+      if (product.dbk189Deleted||product.dbk189CreateFinished===false||product.dbk151Pending) return conflict('DBK189_REGISTRATION_PENDING','Finish product registration or variant allocation before deleting.');
+      if (body.revision!==product._rev) return conflict('DBK189_REVISION_CHANGED','Product changed. Reopen the confirmation to review the latest stock.');
+      if (Number(product.reserved||0)>0) return conflict('DBK189_RESERVED_STOCK','This product has reserved stock. Resolve the outstanding order before deleting.');
       // Legacy Sanity order snapshots and references are retained. Do not delete an item still awaiting settlement/fulfilment.
       const pending=await serverClient.fetch<number>(`count(*[_type=='commerceOrder' && count(lineItems[(product._ref==$productId || productId==$productId) && ($scope=='*' || !defined(variantId) || variantId=='' || variantId==$scope)])>0 && !(status in ['delivered','cancelled']) && !(paymentStatus in ['failed','refunded'])])`,{productId,scope},{cache:'no-store'});
-      if (pending>0) return respond({message:'This item belongs to an outstanding order. Finish or cancel it before deletion.'},409);
+      if (pending>0) return conflict('DBK189_LEGACY_ORDER','This item belongs to an outstanding order. Finish or cancel it before deletion.');
       await dbk189DeleteStock({productId,scope,actorId:staff.customerId,actorName:staff.customerName,role:staff.role,before:body.before});
       stockCommitted=true;
     }
@@ -57,8 +61,8 @@ async function handle(request:NextRequest,context:{params:Promise<{id:string}>},
     const detail=error instanceof Error?error.message:String(error);
     console.error('[DBK189] catalogue deletion', {productId,scope,stockCommitted,error:detail});
     if(stockCommitted) return respond({code:'DBK189_SYNC_PENDING',message:'Stock removal is recorded. Retry Delete to finish catalogue synchronization; stock will not be removed twice.'},503);
-    if(detail.includes('DBK189_OUTSTANDING_ORDER')) return respond({message:'An outstanding payment or fulfilment uses this item. Resolve it before deleting.'},409);
-    if(detail.includes('DBK189_STOCK_CHANGED')) return respond({message:'Stock changed since confirmation. Reopen Delete and review the new quantities.'},409);
+    if(detail.includes('DBK189_OUTSTANDING_ORDER')) return conflict('DBK189_OUTSTANDING_ORDER','An outstanding payment or fulfilment uses this item. Resolve it before deleting.');
+    if(detail.includes('DBK189_STOCK_CHANGED')) return conflict('DBK189_STOCK_CHANGED','Stock changed since confirmation. Reopen Delete and review the new quantities.');
     return respond({message:'Deletion was not confirmed. Reopen Delete to check its current status before retrying.'},503);
   }
 }

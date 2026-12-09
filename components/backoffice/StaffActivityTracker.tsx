@@ -2,6 +2,7 @@
 
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
+import { catalogueDeletionFeedback } from "@/lib/operations/catalogue-deletion-feedback";
 
 const STORAGE_KEY = "dbk_staff_activity_session";
 const SESSION_REUSE_MS = 30 * 60 * 1000;
@@ -154,9 +155,10 @@ export default function StaffActivityTracker() {
         const payload = await response.clone().json() as Record<string, unknown>;
         if (!payload || typeof payload !== "object") return response;
         if (response.ok && !("message" in payload)) return response;
+        const publicMessage = catalogueDeletionFeedback(url.pathname, response.status, payload.code);
         const safePayload = response.ok
           ? { ...payload, ...(typeof payload.message === "string" ? { message: "Success" } : {}) }
-          : { ...payload, message: `Error ${response.status}`, error: `Error ${response.status}` };
+          : { ...payload, message: publicMessage || `Error ${response.status}`, error: publicMessage || `Error ${response.status}` };
         const headers = new Headers(response.headers);
         headers.delete("content-length");
         return new Response(JSON.stringify(safePayload), { status: response.status, statusText: response.statusText, headers });
