@@ -113,7 +113,7 @@ export async function createProductionCheckout(raw:unknown){
   if(existing.length){
     const previous=existing[0];
     if(previous.status==='quoted'){
-      const canonical=(x:unknown)=>Array.isArray(x)?x.map(l=>[String(l.productId),String(l.variantId||''),Number(l.quantity),Number(l.subtotalMinor)]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))):[];
+      const canonical=(x:unknown)=>Array.isArray(x)?x.map(l=>[String(l.productId),String(l.variantId||''),Number(l.quantity),Number(l.subtotalMinor)]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))||String(a[1]).localeCompare(String(b[1]))):[];
       if((previous.fulfillment_mode??'pickup')!==(input.fulfillment??'pickup')||Number(previous.delivery_fee_kes??0)!==(input.delivery?.feeKes??0)||(previous.delivery_location??null)!==(input.delivery?.location??null)||(previous.delivery_county??null)!==(input.delivery?.county??null)||Number(previous.amount_kes)!==input.amountKes||JSON.stringify(canonical(previous.cart_snapshot))!==JSON.stringify(canonical(input.cart)))throw new Error('ACTIVE_QUOTE_MISMATCH');
     }
     return {reference:previous.reference,status:previous.status,amountKes:previous.amount_kes,existing:true};

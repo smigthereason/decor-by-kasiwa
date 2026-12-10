@@ -29,7 +29,7 @@ export function parseCheckout(input:unknown):ProductionQuote|null{
       !Number.isSafeInteger(r.quantity)||(r.quantity as number)<1||(r.quantity as number)>20||
       !Number.isSafeInteger(r.subtotalMinor)||(r.subtotalMinor as number)<100||
       (r.subtotalMinor as number)%(r.quantity as number)!==0)return null;
-    const key=r.productId;
+    const key=JSON.stringify([r.productId,r.variantId]);
     if(unique.has(key))return null;
     unique.add(key);sum+=r.subtotalMinor as number;
     lines.push({productId:r.productId,variantId:r.variantId,quantity:r.quantity as number,

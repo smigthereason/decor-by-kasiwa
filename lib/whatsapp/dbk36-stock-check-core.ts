@@ -17,8 +17,8 @@ export function validateQuoteRequest(value:unknown):{reference:string;amountKes:
        !Number.isSafeInteger(line.subtotal)||(line.subtotal as number)<1||
        (line.subtotal as number)%(line.quantity as number)!==0||
        (line.variantId!==undefined && (typeof line.variantId!=='string'||line.variantId.length>180))||
-       seen.has(line.productId)) return null;
-    seen.add(line.productId);sum+=line.subtotal as number;
+       seen.has(JSON.stringify([line.productId,line.variantId??'']))) return null;
+    seen.add(JSON.stringify([line.productId,line.variantId??'']));sum+=line.subtotal as number;
     lines.push({productId:line.productId,quantity:line.quantity as number,subtotal:line.subtotal as number,
       variantId:typeof line.variantId==='string'?line.variantId:''});
   }

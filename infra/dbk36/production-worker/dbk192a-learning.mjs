@@ -48,3 +48,6 @@ export function validContextText(value){
  const known=words.filter(w=>contextVocabulary.has(w)).length;
  return tokens.length<=80&&words.length<=60&&known>0&&(words.length>1||shortReplies.test(words[0]))&&known/words.length>=0.5&&tokens.every(w=>w==='[redacted]'||contextVocabulary.has(w)||punctuation.has(w));
 }
+
+// Read-only vocabulary for model output constraints; capture rules are unchanged.
+export function contextLearningVocabulary(){return [...contextVocabulary].sort();}
