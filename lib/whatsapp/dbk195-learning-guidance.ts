@@ -10,7 +10,7 @@ const rules = {
 } as const;
 type Cue=keyof typeof rules;
 export type LearnedGuidance={cue:Cue;rule:string;groups:number}[];
-export const learnedStyleEnabled=()=>process.env.DBK195_LEARNED_STYLE_ENABLED==='YES'&&process.env.DBK192A_SILENT_LEARNING_ENABLED==='YES'&&process.env.DBK186_PASSIVE_LEARNING_ENABLED==='YES';
+export const learnedStyleEnabled=()=>!(process.env.DBK199_DYNAMIC_LEARNING_ENABLED==='YES'&&process.env.DBK199_LEARNING_POLICY_APPROVED==='YES')&&process.env.DBK195_LEARNED_STYLE_ENABLED==='YES'&&process.env.DBK192A_SILENT_LEARNING_ENABLED==='YES'&&process.env.DBK186_PASSIVE_LEARNING_ENABLED==='YES';
 export function deriveGuidance(rows:readonly Record<string,unknown>[]):LearnedGuidance{
  const result:LearnedGuidance=[];
  for(const cue of Object.keys(rules) as Cue[]){

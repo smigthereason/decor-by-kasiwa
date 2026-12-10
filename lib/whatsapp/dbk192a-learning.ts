@@ -28,8 +28,8 @@ export async function purgeExamples(){const sql=db();await sql`DELETE FROM publi
 export async function reviewExamples(){
  const sql=db();
  const [counts,rows]=await sql.transaction([
- sql`SELECT count(*)::int AS messages,count(DISTINCT thread_key)::int AS threads,count(*) FILTER(WHERE direction='staff')::int AS staff FROM public.dbk192a_learning_examples WHERE occurred_at>=now()-interval '30 days'`,
- sql`WITH recent AS (SELECT thread_key,max(occurred_at) AS latest FROM public.dbk192a_learning_examples WHERE occurred_at>=now()-interval '30 days' GROUP BY thread_key HAVING count(*) FILTER(WHERE direction='customer')>0 AND count(*) FILTER(WHERE direction='staff')>0 ORDER BY latest DESC LIMIT 20)
+ sql`SELECT count(*)::int AS messages,count(DISTINCT thread_key)::int AS threads,count(*) FILTER(WHERE direction='staff')::int AS staff FROM public.dbk192a_learning_examples WHERE occurred_at>=now()-interval '30 days' AND sample_text NOT LIKE '[context-v2] %'`,
+ sql`WITH recent AS (SELECT thread_key,max(occurred_at) AS latest FROM public.dbk192a_learning_examples WHERE occurred_at>=now()-interval '30 days' AND sample_text NOT LIKE '[context-v2] %' GROUP BY thread_key HAVING count(*) FILTER(WHERE direction='customer')>0 AND count(*) FILTER(WHERE direction='staff')>0 ORDER BY latest DESC LIMIT 20)
  SELECT r.thread_key,e.event_key,e.direction,e.sample_text FROM recent r CROSS JOIN LATERAL (SELECT event_key,direction,sample_text,occurred_at FROM public.dbk192a_learning_examples WHERE thread_key=r.thread_key AND occurred_at>=now()-interval '30 days' ORDER BY occurred_at DESC,event_key DESC LIMIT 12) e ORDER BY r.latest DESC,r.thread_key,e.occurred_at,e.event_key`
  ]);
  return {counts:counts[0],rows:rows.filter(r=>validMinimisedText(r.sample_text)).map(r=>({thread:String(r.thread_key),key:String(r.event_key),direction:String(r.direction),text:String(r.sample_text)}))};

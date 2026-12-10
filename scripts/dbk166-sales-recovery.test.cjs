@@ -637,3 +637,10 @@ test('DBK198C lighting discovery excludes bulb humidifiers even with lighting ta
 test('DBK198C pending natural purchase cannot check out an unrelated basket',async()=>{
  const h=harness(dbk196Cherry);h.setCart();await h.say('Mko na flowers?');await h.say('Nataka pink cherry blossom, nipee tano');const r=await h.say('Nataka kuorder, mnafanya delivery?');assert.match(r,/Which design did you mean/);assert.match(r,/5 pink pieces/);assert.equal(h.stats().calls,0);assert.equal(h.stats().quotes,0);assert.match(await h.say('Flower Bunches'),/added 5 × Cherry Blossom Flowers Bunches/);
 });
+
+test('DBK199 grounded model details execute verified read-only product response before generic browsing; cart and payment unchanged',async()=>withContextPilot(async()=>{
+ const flags=['DBK199_DYNAMIC_LEARNING_ENABLED','DBK199_LEARNING_POLICY_APPROVED','DBK192A_HUMAN_INBOX_ENABLED'],before=flags.map(k=>process.env[k]);flags.forEach(k=>process.env[k]='YES');try{
+  const h=harness([dbk198bMat],{modelPlan:()=>({intent:'details',query:'Bathroom Dot Mats',option:0,message:'Unverified model claim KES 1'})});h.setCart([{product_id:'glue',variant_id:'',quantity:1}]);
+  const r=await h.answer('zile za bathroom zenye dots');assert.match(r.reply,/Bathroom Dot Mats/);assert.match(r.reply,/KES 700/);assert.doesNotMatch(r.reply,/Unverified model claim/);assert.equal(h.stats().modelCalls,1);assert.deepEqual(h.cart(),[{product_id:'glue',variant_id:'',quantity:1}]);assert.equal(h.stats().calls,0);assert.equal(h.stats().quotes,0);
+ }finally{flags.forEach((k,i)=>before[i]===undefined?delete process.env[k]:process.env[k]=before[i]);}
+}));

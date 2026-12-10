@@ -25,6 +25,7 @@ import {quantityEdits} from './dbk183k-cart-quantity';
 import {searchPublicStorefront} from './dbk183g-catalogue-tools';
 import {getLearnedGuidance} from './dbk195-learning-guidance';
 import {contextLearningForPilot,safeLearningQuestion} from './dbk197-context-learning';
+import {dynamicLearningEnabled} from './dbk199-inbox-learning';
 import {explicitQuantityRequest,colourOptions,matchesColour,broadFlowerEnquiry,unidentifiedSocialProduct,referencedQuantityPrice,chosenNaturalDesign} from './dbk195-natural-request';
 
 /** Native production-Neon WhatsApp chat. It deliberately does NOT import
@@ -144,6 +145,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     throw new Error('PRODUCTION_CHAT_GATE_OFF');
   const originalText=rawText.trim().slice(0,500),db=sql();
   const contextualPilot=contextLearningForPilot(waId)&&process.env.DBK100_WA_AI_ENABLED==='YES';
+  const dynamicPilot=contextualPilot&&dynamicLearningEnabled();
   let text=visual&&!visual.imageUrl?originalText:customerAlias(originalText);
   // Menu numbers are meaningful only after the most recent accepted server menu.
   if(!visual&&(/^(?:menu\s+|option\s+)?\d{1,2}[.!]?$/i.test(text)||/^\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|na)\s+|\s*&\s*)\d{1,2})+[.!]?$/i.test(text)||/^add to cart[.!]?$/i.test(text))){
@@ -1235,7 +1237,8 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const sent=await db`SELECT message_text,created_at FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 8`.catch(()=>[]);
       const dialogue=currentShoppingDialogue([...recent.map(r=>({role:'customer',text:String(r.message_text||''),at:String(r.created_at||'')})),...sent.map(r=>({role:'assistant',text:String(r.message_text||''),at:String(r.created_at||'')}))].filter(r=>r.text).sort((a,b)=>a.at.localeCompare(b.at)).map(({role,text})=>({role,text})));
       const options=previous.ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p&&browseInStock(p));
-      const plan=firstContextPlan=await planShopping(originalText,options,dialogue.filter(r=>r.role==='customer').map(r=>r.text),await shoppingReply(),products,dialogue,true);
+      const state=dynamicPilot?{cart:(await cart(waId,products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingQuantity:previous.state?.naturalRequest?.quantity??null,pendingColour:previous.state?.naturalRequest?.colour??null}:undefined;
+      const plan=firstContextPlan=await planShopping(originalText,options,dialogue.filter(r=>r.role==='customer').map(r=>r.text),await shoppingReply(),products,dialogue,true,state);
       if(plan?.proposal&&plan.intent==='details'&&!originalText.includes('?')&&conversation[0]?.staff_review_reason!=='Wholesale enquiry'){
         const {quantity,colour}=plan.proposal;
         const matches=namedOrderCandidates(plan.query,products).filter(p=>!colour||matchesColour(p.name,colour)||(p.variantOptions||[]).some(v=>matchesColour(v.label,colour)));
@@ -1247,6 +1250,16 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
           return showProductPhotos(reply(`Would you like me to add ${quantity} × ${safe(item.name)}${colour?' ('+colour+')':''} to your cart?`),item,item.variants?colourOptions(item,await variantOptions(item),colour).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=quantity):[]);
         }
         if(matches.length>1)return reply(`I found several designs matching ${safe(plan.query)}. Which one do you mean: ${matches.slice(0,4).map(p=>safe(p.name)).join(' or ')}? Nothing has been added.`);
+      }
+      if(dynamicPilot&&plan&&!plan.proposal&&['photo','price','details'].includes(plan.intent)){
+        // Use an explicit uniquely grounded model reference before generic search.
+        // Never accept an implicit option, model price, stock claim or cart mutation.
+        const chosen=plan.option>0&&!plan.query?options[plan.option-1]:plan.query&&!plan.option?exactCatalogueIdentity(plan.query,products).filter(browseInStock):[];
+        const item=Array.isArray(chosen)?chosen.length===1?chosen[0]:undefined:chosen;
+        if(item&&browseInStock(item)){
+          if(plan.intent==='photo'){const result=await focusProduct(item,'price');return showProductPhotos(result,item,item.variants?(await variantOptions(item)).filter(v=>v.stockQuantity!==null&&v.stockQuantity>0):[],true);}
+          return focusProduct(item,plan.intent==='price'?'price':productSizeRequest(text)?'size':productOptionsRequest(text)?'options':'identify');
+        }
       }
       if(plan?.intent==='clarify'&&safeLearningQuestion(plan.message))return reply(plan.message);
       if(plan?.intent==='search'&&plan.query&&groupedMatches(plan.query,products).items.length)return showSearch(plan.query);
