@@ -23,6 +23,7 @@ function harness(extra=[],config={}){let catalogue=[...products,...extra];let sy
     if(q.includes('SELECT pending_purchase_product_id'))return pending?[pending]:[];
     if(q.includes('SET pending_purchase_product_id=NULL')){if(pending&&browseContext&&q.includes("browse_context-'visualSelection'"))delete browseContext.visualSelection;pending=null;return [];}
     if(q.includes('FROM pg_constraint'))return [{ready:!!config.variantAware}];
+    if(q.includes('WITH expected AS')&&q.includes('removed AS (DELETE')){const expected=JSON.parse(v[0]),id=v[2],qty=v[3],target=v[6],actual=cartRows.filter(r=>r.product_id===id);if(config.correctionConflict||actual.length!==expected.length||!actual.every(r=>expected.some(e=>r.variant_id===e.variantId&&r.quantity===e.quantity))||!actual.some(r=>r.variant_id===target))return [];cartRows=cartRows.filter(r=>r.product_id!==id||r.variant_id===target);cartRows.find(r=>r.product_id===id&&r.variant_id===target).quantity=qty;return actual.map(r=>({variant_id:r.variant_id}));}
     if(q.includes('WITH wanted AS')){if(!pendingVariant)return [];const lines=JSON.parse(v[0]);const id=v[2];pendingVariant=null;cartRows.push(...lines.map(l=>({product_id:id,variant_id:l.variantId,quantity:l.quantity})));return lines.map(l=>({variant_id:l.variantId}));}
     if(q.includes('SET pending_variant_product_id=NULL')){pendingVariant=null;return q.includes('RETURNING wa_id')?[{wa_id:wa}]:[];}
     if(q.includes('SET pending_variant_product_id=')){pendingVariant={pending_variant_product_id:v[0],pending_variant_quantity:v[1],pending_variant_ids:JSON.parse(v[2])};return [];}
@@ -616,4 +617,23 @@ test('DBK198B photo request while choosing colours keeps the original quantity',
 });
 test('DBK198B shared variant picture is not sold as a particular colour',async()=>{
  const p={...dbk198bMat,variantOptions:dbk198bMat.variantOptions.map(v=>({...v,imageUrl:dbk198bMat.imageUrl}))};const h=harness([p]);await h.say('Mats');const a=await h.answer('1');assert.equal(a.images.length,1);assert.doesNotMatch(a.images[0].caption,/Pink|Black/);const ref={query:null,imageUrl:p.imageUrl,productSlug:p.slug};await h.say('I want this one',ref);const r=await h.say('2 pieces');assert.match(r,/Which would you like/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+});
+
+// DBK198C: reproduce the actual post-deployment transcript, including an older cart item.
+test('DBK198C referenced price and colour correction preserve other basket items',async()=>{
+ const h=harness([dbk198bMat],{variantAware:true});h.setCart();
+ await h.say('mko na mats');await h.say('nataka Bathroom dot mats');const options=await h.answer('Nionyeshe colours ziko');assert.equal(options.images.length,2);
+ await h.say('Nipee mbili');assert.match(await h.say('Pink and black'),/added 2 × Bathroom Dot Mats/);
+ const price=await h.say('Hizo mbili ni how much?');assert.match(price,/Item total: KES 1,400/);assert.match(price,/cart including other items: KES 1,420/);assert.doesNotMatch(price,/Which product/);
+ const correction=await h.say('Actually nataka zote black');assert.match(correction,/Updated your Bathroom Dot Mats to 2 × Black — KES 1,400/);assert.deepEqual(h.cart().filter(r=>r.product_id==='mat'),[{product_id:'mat',variant_id:'black',quantity:2}]);assert.ok(h.cart().some(r=>r.product_id==='glue'));assert.equal(h.stats().calls,0);
+});
+test('DBK198C correction cannot touch active payments or unrelated products',async()=>{
+ const h=harness([dbk198bMat],{variantAware:true});await h.say('mko na mats');await h.say('nataka Bathroom dot mats');await h.say('Nionyeshe colours ziko');await h.say('Nipee mbili');await h.say('Pink and black');const before=JSON.stringify(h.cart());h.setOrder({reference:'DBKWA1234567',status:'prompt_sent',amount_kes:1400});assert.match(await h.say('Actually nataka zote black'),/awaiting confirmation|being checked/);assert.equal(JSON.stringify(h.cart()),before);assert.equal(h.stats().calls,0);
+ const other=harness([dbk198bMat],{variantAware:true});other.setCart([{product_id:'mat',variant_id:'black',quantity:1}]);assert.match(await other.say('Actually nataka zote black'),/Which product/);assert.equal(other.cart()[0].quantity,1);
+});
+test('DBK198C lighting discovery excludes bulb humidifiers even with lighting tags',async()=>{
+ const h=harness([{id:'humid',name:'Bulb Humidifier',slug:'bulb-humidifier',price:800,stockQuantity:4,category:'Lighting',variants:false},{id:'light',name:'Curtain Light',slug:'curtain-light',price:1000,stockQuantity:5,variants:false}]);const r=await h.say('Mko na mataa ya keja?');assert.match(r,/Curtain Light/);assert.doesNotMatch(r,/Humidifier/);assert.equal(h.stats().calls,0);
+});
+test('DBK198C pending natural purchase cannot check out an unrelated basket',async()=>{
+ const h=harness(dbk196Cherry);h.setCart();await h.say('Mko na flowers?');await h.say('Nataka pink cherry blossom, nipee tano');const r=await h.say('Nataka kuorder, mnafanya delivery?');assert.match(r,/Which design did you mean/);assert.match(r,/5 pink pieces/);assert.equal(h.stats().calls,0);assert.equal(h.stats().quotes,0);assert.match(await h.say('Flower Bunches'),/added 5 × Cherry Blossom Flowers Bunches/);
 });

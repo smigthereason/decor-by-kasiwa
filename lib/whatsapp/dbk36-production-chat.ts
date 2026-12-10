@@ -450,9 +450,18 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // A yes to the exact server-generated cart question opens a quote, never an STK.
   if(!visual&&!bsuidOnly&&paymentAssent(text)&&cmd!=='PAY'){
     const last=await previousReply();
-    if(last.startsWith("I've added " )&&last.includes('Would you like to place your order?'))cmd='CHECKOUT';
+    if((last.startsWith("I've added " )||last.startsWith("Updated your "))&&last.includes('Would you like to place your order?'))cmd='CHECKOUT';
     else if(last.startsWith('Your order total is '))return reply('Would you prefer store collection or delivery?');
     else if(last.startsWith('Delivery options for '))return reply('Would you prefer standard delivery or store collection?'+(deliveryContext?.county==='Nairobi'?' I can also help with a rider quote.':''));
+  }
+  // Do not move a pending, ambiguous purchase into delivery/checkout against an older basket.
+  if(!visual&&!basketAction&&(/^(?:CHECKOUT|CHECK OUT)$/.test(cmd)||/\b(?:nataka kuorder|i want to order|i want to buy)\b.{0,45}\b(?:delivery|deliver)\b/i.test(originalText))){
+    const prior=await readBrowse();const request=prior.state?.naturalRequest;
+    if(request&&request.expiresAt>Date.now()&&request.expiresAt<=Date.now()+15*60*1000&&prior.ids.length>1&&prior.ids.length<=4){
+      const order=bsuidOnly?null:await productionCustomerOrder(waId);
+      if(order&&['starting','prompt_sent','review_required'].includes(String(order.status)))return paymentStatus();
+      return reply(`Which design did you mean? ${/\b(?:delivery|deliver)\b/i.test(originalText)?'Yes, we can check delivery options. ':''}Please choose the design for your ${request.quantity} ${request.colour?safe(request.colour)+' ':''}pieces first. Nothing new has been added or charged.`);
+    }
   }
   // A published timing policy is informational; it does not promise an order-specific date.
   if(!visual&&/\b(?:deliver(?:y|ed)?|shipping)\b/i.test(text)&&/\b(?:how long|how soon|when|delivery time|how many days|timeline|takes?)\b/i.test(text)&&!/(?:order|my parcel|track|tracking)\b/i.test(text)){
@@ -724,6 +733,34 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     const answer=reply(`${safe(item.name)} — ${money(item.price)}. ${options.length?'Available options: '+options.map(v=>safe(v.label)).slice(0,8).join(', ')+'. ':''}Would you like to order it?`);
     return kind==='price'?answer:showProductPhotos(answer,item,options);
+  }
+  // DBK198C: an explicit correction to all pieces of the active product.
+  // Never interpret a colour correction as a new product search or clear other items.
+  const allColour=!visual&&!basketAction&&/^(?:actually[, ]+)?(?:nataka|naomba|i want|make)(?: them| them all| all of them| all| zote| zote ziwe)?\s+(?:all\s+|zote\s+)?(white|black|cream|beige|brown|grey|gray|gold|silver|red|pink|green|blue|yellow|purple|orange)(?: instead| please)?[.!]*$/i.exec(originalText);
+  if(allColour&&/\b(?:all|zote)\b/i.test(originalText)){
+    const active=await readBrowse();const item=active.ids.length===1?products.find(p=>p.id===active.ids[0]):undefined;
+    const last=await previousReply();
+    if(!fresh||!item?.variants||!last.includes(safe(item.name))||! /^(?:I've added|You already have|For those |Updated your )/.test(last))return reply('Which product should I change to that colour? Nothing has changed.');
+    if(conversation[0]?.staff_review_reason==='Wholesale enquiry')return reply('Our team needs to confirm the wholesale rate first. Nothing has changed.');
+    const current=await cart(waId,products),lines=current.lines.filter(l=>l.item.id===item.id),qty=lines.reduce((n,l)=>n+l.quantity,0);
+    const options=(await variantOptions(item)).filter(v=>matchesColour(v.label,allColour[1].toLowerCase()));
+    if(current.invalid||!lines.length||qty<1||qty>20||options.length!==1||options[0].stockQuantity===null||options[0].stockQuantity<qty)return reply(`I can’t confirm that change for ${safe(item.name)}. Please confirm the exact option or quantity. Nothing has changed.`);
+    const target=options[0],keep=lines.find(l=>l.variantId===target.id);
+    // Only consolidate a variant already in this basket. A new variant needs an
+    // explicit selection flow rather than a potentially conflicting key rewrite.
+    if(!keep)return reply(`You have ${qty} ${safe(item.name)}. I can show the ${safe(target.label)} option; please confirm the change with our team. Nothing has changed.`);
+    if(!bsuidOnly){const o=await productionCustomerOrder(waId);if(o&&['starting','prompt_sent','review_required'].includes(String(o.status)))return paymentStatus();await cancelProductionQuote(waId);}
+    const snapshot=lines.map(l=>({variantId:l.variantId,quantity:l.quantity}));
+    const changed=await db`WITH expected AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(snapshot)}::jsonb) AS x("variantId" text,quantity int)), locked AS MATERIALIZED (
+      SELECT c.variant_id,c.quantity FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId} AND c.product_id=${item.id} FOR UPDATE OF c
+    ), valid AS (SELECT 1 WHERE (SELECT count(*) FROM locked)=(SELECT count(*) FROM expected) AND NOT EXISTS(SELECT 1 FROM locked l WHERE NOT EXISTS(SELECT 1 FROM expected e WHERE e."variantId"=l.variant_id AND e.quantity=l.quantity))), updated AS (
+      UPDATE public.dbk36_wa_cart_items c SET quantity=${qty},updated_at=now() WHERE c.wa_id=${waId} AND c.product_id=${item.id} AND c.variant_id=${target.id} AND EXISTS(SELECT 1 FROM valid) RETURNING c.variant_id
+    ), removed AS (DELETE FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId} AND c.product_id=${item.id} AND c.variant_id<>${target.id} AND EXISTS(SELECT 1 FROM updated) RETURNING c.variant_id) SELECT variant_id FROM updated UNION ALL SELECT variant_id FROM removed`.catch(()=>[]);
+    if(changed.length!==lines.length)return reply('I couldn’t confirm the cart change. Please review your cart before retrying.');
+    await clearPending();await clearPurchase();const result=await cart(waId,products);
+    const updated=result.lines.find(l=>l.item.id===item.id&&l.variantId===target.id);
+    if(!updated||updated.quantity!==qty||result.lines.some(l=>l.item.id===item.id&&l.variantId!==target.id))return reply('Please review your cart; I could not verify the change.');
+    return reply(`Updated your ${safe(item.name)} to ${qty} × ${safe(target.label)} — ${money(updated.subtotalMinor/100)}.\n\n${cartSummary(result)}\nWould you like to place your order?`);
   }
   // DBK198: resolve a reply to the active variant question before any generic
   // search or model plan. Colour names are not independent products.
@@ -1013,8 +1050,14 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         return reply((pending.swahili?`Kwa hizo ${qtyQuestion}:`:`For those ${qtyQuestion}:`)+`\n${await naturalPriceOptions(items,qtyQuestion,pending.colour)}\n${pending.swahili?'Unaprefer design gani?':'Which design would you prefer?'} Nothing has been added.`);
       }
       const current=await cart(waId,products);
-      const line=prior?.ids.length===1&&current.lines.find(l=>l.item.id===prior.ids[0]&&l.quantity===qtyQuestion);
-      if(line)return reply(`${line.label}: ${qtyQuestion} × ${money(line.subtotalMinor/100/qtyQuestion)} = ${money(line.subtotalMinor/100)}. Would you like to order these?`);
+      // A product can now have multiple cart rows. Quote the selected product,
+      // not an unrelated line or the entire basket.
+      const lines=prior?.ids.length===1?current.lines.filter(l=>l.item.id===prior.ids[0]):[];
+      if(!current.invalid&&lines.length&&lines.reduce((n,l)=>n+l.quantity,0)===qtyQuestion){
+        const subtotal=lines.reduce((n,l)=>n+l.subtotalMinor,0);
+        if(lines.length===1&&subtotal===current.totalMinor){const line=lines[0];return reply(`${line.label}: ${qtyQuestion} × ${money(subtotal/100/qtyQuestion)} = ${money(subtotal/100)}. Would you like to order these?`);}
+        return reply(`For those ${qtyQuestion} ${safe(lines[0].item.name)}:\n${lines.map(l=>`${l.quantity} × ${l.label} — ${money(l.subtotalMinor/100)}`).join('\n')}\nItem total: ${money(subtotal/100)}${current.totalMinor!==subtotal?`\nYour cart including other items: ${money(current.totalMinor/100)}`:''}. Would you like to order these?`);
+      }
       return reply(`Which product do you mean? I’ll check the price for ${qtyQuestion}.`);
     }
     if(pending&&recentClarification&&prior&&items.length===prior.ids.length){

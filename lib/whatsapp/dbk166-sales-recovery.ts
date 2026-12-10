@@ -14,7 +14,7 @@ export const previousMiss=(t:string)=>t.startsWith(NO_MATCH)||t.startsWith('I co
 export function cleanProductQuery(query:string){
   return query.toLowerCase().replace(/^(?:please\s+)?(?:i(?:'m| am) (?:searching|looking) for|i(?:'d| would) like to see|can (?:i|we) (?:get|see)|do you (?:stock|sell)|have you got|do you have anything like|do you have)\s+/i,'').replace(/\b(?:gift[- ]?wrapping paper|gift[- ]?wrap(?:ping)?|wrapping papers?|flower wrapping papers?|bouquet wrapping papers?)\b/g,'wrappers').replace(/\b(?:donate|donut|donuts|doughnut|doughnuts)\s+(?:vace|vaces|vase|vases)\b/g,'donut vase')
     .replace(/\b(?:trow|thow)\b/g,'throw').replace(/\bseramic\b/g,'ceramic').replace(/\bwooven\b/g,'woven').replace(/\bpampers\s+grass\b/g,'pampas grass').replace(/\blong cone vase\b/g,'long corn vase').replace(/\bvaces?\b/g,'vase').replace(/\bknotted\b/g,'knot')
-    .replace(/\b(?:vioo|kioo)\b/g,'mirror').replace(/\b(?:mito|mto)\b/g,'pillow').replace(/\b(?:mapazia|pazia)\b/g,'curtains').replace(/\b(?:zulia|mazulia)\b/g,'rug').replace(/\b(?:vikapu|kikapu)\b/g,'basket').replace(/\b(?:mishumaa|mshumaa)\b/g,'candles').replace(/\b(?:maua ya bandia|maua bandia)\b/g,'artificial flowers').replace(/\b(?:mimea ya bandia|mimea bandia)\b/g,'artificial plants').replace(/\b(?:picha za ukutani|picha ya ukutani)\b/g,'wall art')
+    .replace(/\b(?:mataa|taa) (?:za|ya) (?:keja|nyumba)\b/g,'lights').replace(/\b(?:mataa|taa)\b/g,'lights').replace(/\b(?:vioo|kioo)\b/g,'mirror').replace(/\b(?:mito|mto)\b/g,'pillow').replace(/\b(?:mapazia|pazia)\b/g,'curtains').replace(/\b(?:zulia|mazulia)\b/g,'rug').replace(/\b(?:vikapu|kikapu)\b/g,'basket').replace(/\b(?:mishumaa|mshumaa)\b/g,'candles').replace(/\b(?:maua ya bandia|maua bandia)\b/g,'artificial flowers').replace(/\b(?:mimea ya bandia|mimea bandia)\b/g,'artificial plants').replace(/\b(?:picha za ukutani|picha ya ukutani)\b/g,'wall art')
     .replace(/\b(?:ni how much|how much(?: is| are)?|bei (?:yake|gani|ngapi)|ni bei gani|price of)\b/g,' ')
     .replace(/^(?:need|nataka|naomba|nitumie|nitumieni|tuma|nionyeshe|onyesha|mnazo|mko na|mna|mnapata|show me|send me|looking for|i need|i want|i would like)\s+/,'')
     .replace(/\b(?:will do|would do|works?) as (?:an? |the )?alternative\b/g,' ').replace(/\b(?:hizo|hizi|hiyo|hii|hio)\b/g,' ').replace(/[?!.]+$/,'').replace(/\s+/g,' ').trim();
@@ -79,7 +79,7 @@ const browseTypes: [string,RegExp][]=[
   ['decorative books',/\b(?:dummy|decorative|faux|fake|display|decor)\s+books?\b/i],
   ['mirrors',/\bmirrors?\b/i],['clocks',/\b(?:clocks?|wall watch(?:es)?)\b/i],
   ['planters',/\b(?:planters?|(?:plant|flower) pots?)\b/i],['curtains',/\bcurtains?\b/i],
-  ['rugs',/\b(?:rugs?|carpets?)\b/i],['baskets',/\bbaskets?\b/i],['lamps',/\blamps?\b/i],
+  ['rugs',/\b(?:rugs?|carpets?)\b/i],['baskets',/\bbaskets?\b/i],['lamps',/\blamps?\b/i],['lighting',/\b(?:lights?|lighting|bulbs?|mataa|taa)\b/i],
   ['plants',/\b(?:artificial plants?|indoor plants?|plants?|artificial trees?|palm trees?|banana trees?|foliage)\b/i],['flowers',/\bflowers?\b/i],['frames',/\bframes?\b/i],['candles',/\bcandles?\b/i],
   ['trays',/\btrays?\b/i],['statues',/\b(?:statues?|figurines?)\b/i],['books',/\bbooks?\b/i]
 ];
@@ -120,6 +120,7 @@ function categoryMatches(category:string,p:SalesProduct){
   // Specific product families must match the title, not broad wall-decor metadata.
   if(category==='photo mounting hooks')return /\b(?:photo|picture|portrait) mounting hooks?\b|\b(?:big|small) invisible hooks?\b/i.test(p.name);
   if(category==='flowers')return !/\b(?:vases?|wrappers?|wrapping|pots?|planters?|stands?|lights?|led|diffusers?|fragrance|perfume)\b/i.test(p.name)&&/\b(?:flowers?|blossoms?|roses?|tulips?|orchids?|delphinium|eucalyptus|peonies|hydrangeas?)\b/i.test(p.name);
+  if(category==='lighting')return !/\b(?:humidifiers?|diffusers?|fragrance|perfume|batteries|chargers?)\b/i.test(p.name)&&/\b(?:lights?|lighting|lamps?|bulbs?|chandeliers?|lanterns?)\b/i.test(p.name);
   if(category==='wrappers')return /\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i.test(p.name);
   if(category==='laminated')return /\blaminat(?:ed|ion|ing)\b/i.test(p.name);
   const alias=browseTypes.find(([name])=>name===category)?.[1];
@@ -161,7 +162,7 @@ export function browseCandidates(query:string,products:SalesProduct[]){
   const scoped=products.filter(p=>browseInStock(p)||(p.variants?!(p.variantOptions||[]).length||(p.variantOptions||[]).some(v=>v.stockQuantity===null):p.stockQuantity===null));
   const dimensions=(s:string)=>(s.toLowerCase().match(/\b\d+(?:\.\d+)?\s*(?:mm|cm|m|inch(?:es)?)\b/g)||[]).map(v=>v.replace(/\s/g,'').replace(/inches$/,'inch'));
   const requestedDimensions=dimensions(clean);
-  const exact=relevantProducts(clean,scoped,scoped.length).filter(p=>!category||!['flowers','wrappers','laminated','photo mounting hooks'].includes(category)||categoryMatches(category,p)).filter(p=>requestedDimensions.every(d=>dimensions([p.name,...(p.variantOptions||[]).map(v=>v.label)].join(' ')).includes(d)));
+  const exact=relevantProducts(clean,scoped,scoped.length).filter(p=>!category||!['flowers','wrappers','laminated','photo mounting hooks','lighting'].includes(category)||categoryMatches(category,p)).filter(p=>requestedDimensions.every(d=>dimensions([p.name,...(p.variantOptions||[]).map(v=>v.label)].join(' ')).includes(d)));
   if(!category||explicitPaperSizes(clean).length||requestedDimensions.length||catalogueSkuForBrowse(clean))return {category,categoryOnly:false,exact,items:exact};
   const pattern=browseTypes.find(([name])=>name===category)?.[1];
   const categoryOnly=pattern?!clean.replace(pattern,'').replace(/\b(?:the|a|an|some|all|other|more|please)\b/gi,'').trim():discoveryWords(clean).every(w=>discoveryWords(category).includes(w));
@@ -201,7 +202,7 @@ export const browseWebsite='You can also browse https://www.decorbykasiwa.co.ke/
 // DBK183L: only customer text, never model-generated actions.
 export const sharedProductLink=(t:string)=>/https?:\/\/|\b(?:www\.|vt\.tiktok\.com\/|vm\.tiktok\.com\/|instagram\.com\/|tiktok\.com\/)/i.test(t);
 export const linkAvailabilityFollowup=(t:string)=>/^(?:are|is) (?:this|these|that|those|it|they|the items?) available[.!?]*$/i.test(t.trim());
-export const productOptionsRequest=(t:string)=>/\b(?:what (?:are|is) (?:the |its |your )?(?:options?|variants?|colou?rs?|designs?|styles?)|(?:which|what) (?:colou?rs?|designs?|styles?|options?|variants?) (?:do you have|are available)|(?:show|send|share)(?: me)? (?:the )?(?:options?|variants?|colou?rs?|designs?|styles?)|(?:available|other) (?:options?|variants?|colou?rs?|designs?)|rangi gani)\b/i.test(t)||/^(?:options?|variants?|colou?rs?|designs?)[.!?]*$/i.test(t.trim());
+export const productOptionsRequest=(t:string)=>/\b(?:what (?:are|is) (?:the |its |your )?(?:options?|variants?|colou?rs?|designs?|styles?)|(?:which|what) (?:colou?rs?|designs?|styles?|options?|variants?) (?:do you have|are available)|(?:show|send|share)(?: me)? (?:the )?(?:options?|variants?|colou?rs?|designs?|styles?)|(?:available|other) (?:options?|variants?|colou?rs?|designs?)|rangi gani|(?:nionyeshe|onyesha|nitumie) (?:colou?rs?|rangi) (?:ziko|zilizopo))\b/i.test(t)||/^(?:options?|variants?|colou?rs?|designs?)[.!?]*$/i.test(t.trim());
 export const productSizeRequest=(t:string)=>/^(?:size|sizes|dimensions?|measurements?|height|width|length)[.!?]*$/i.test(t.trim())||/\b(?:inatoshana aje|inatoshana vipi|zinatoshana aje|ni size gani|size yake|ukubwa gani|ina ukubwa gani|iko size gani|how (?:big|large|tall|wide|long) (?:is|are)|what (?:is|are) (?:the |its )?(?:size|dimensions?|measurements?|height|width|length)|what sizes? (?:do you have|is available|are available)|(?:size|dimensions?|measurements?) (?:of|for) (?:this|that|it|the))\b/i.test(t);
 export const productCustomizationRequest=(t:string)=>/\b(?:customi[sz](?:e|ed|ation|able)|personali[sz](?:e|ed|ation|able)|custom (?:design|print|size)|my own (?:design|photo|picture))\b/i.test(t);
 export const explicitProductChoice=(t:string)=>/^(?:i (?:choose|select|want|will take) (?:this|that)(?: one| product)?|this is the product|that is the product|yes i (?:want|would like) to order(?: (?:it|this|that|them))?|yes i would(?: like to(?: order)?)?|i (?:want|would like) to order(?: (?:it|this|that|them))?)[.!?]*$/i.test(t.trim());
