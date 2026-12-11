@@ -116,7 +116,16 @@ export function selectVariant(text:string,options:SalesVariant[]):SalesVariant|u
   if(exact.length===1)return exact[0];
   if(exact.length)return undefined;
   const aliases=options.filter(v=>v.label.split('/').some(part=>normalize(part)===t));
-  return aliases.length===1?aliases[0]:undefined;
+  if(aliases.length===1)return aliases[0];
+  if(aliases.length)return undefined;
+  // Language mapping is scoped to offered variant labels only, never catalogue
+  // discovery. Ambiguous translated colours (e.g. rose/pink) must clarify.
+  const swahili:Record<string,string[]>={waridi:['pink','rose'],zambarau:['purple','violet'],nyekundu:['red'],nyeupe:['white'],nyeusi:['black'],kijani:['green'],bluu:['blue'],manjano:['yellow'],njano:['yellow'],machungwa:['orange'],kijivu:['grey','gray'],kahawia:['brown']};
+  const colourKey=t.replace(/^rangi ya /,'');
+  if(!Object.prototype.hasOwnProperty.call(swahili,colourKey))return undefined;
+  const terms=swahili[colourKey];
+  const translated=options.filter(v=>normalize(v.label).split(' ').some(w=>terms.includes(w)));
+  return translated.length===1?translated[0]:undefined;
 }
 
 // Only used while a specific, recently displayed product is awaiting confirmation.

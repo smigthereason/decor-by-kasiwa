@@ -47,3 +47,15 @@ export function deliveryLocation(text:string,awaiting:boolean):string|null{
   if(!located||located.length>70||!/^[\p{L}][\p{L}\s.'’,-]*$/u.test(located)||/\b(?:pay|payment|mpesa|cart|order|yes|no|cancel|staff|hello|thanks|pickup|collect|please|delivery|want|buy|price|search|show|find|products|items|add|remove|clear|checkout|return|refund|open|hours)\b/i.test(located))return null;
   return located.trim();
 }
+
+/** Recover a misspelt explicit prompt request by asking for confirmation again.
+ * This is deliberately NOT checkoutIntent/paymentAssent and never returns PAY. */
+export function paymentPromptRepair(text:string):boolean{
+  if(/[?]/.test(text)||/\b(?:not|don't|dont|never|cancel|stop|if|how|why|can|could|what)\b/i.test(text))return false;
+  const match=/^(?:please )?(?:send(?: me)?|request|tuma) (?:the |an? )?(?:mpesa|stk)(?: payment)? ([a-z]{3,9})(?: please| now)?$/.exec(norm(text));
+  if(!match)return false;
+  const word=match[1];
+  // Bounded edit distance for payment vocabulary, no fuzzy permission.
+  const distance=(a:string,b:string)=>{let prev=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){const next=[i];for(let j=1;j<=b.length;j++)next[j]=Math.min(next[j-1]+1,prev[j]+1,prev[j-1]+Number(a[i-1]!==b[j-1]));prev=next;}return prev[b.length];};
+  return ['prompt','push','request'].some(w=>word!==w&&distance(word,w)===1)&&!['prompt','push','request'].includes(word);
+}

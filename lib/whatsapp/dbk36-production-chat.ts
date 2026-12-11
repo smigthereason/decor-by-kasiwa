@@ -1,3 +1,4 @@
+import {multiReference,readMultiDraft,makeMultiDraft,multiQuantity,ttl} from './dbk200-multi-selection';
 import {productPhotos,variantPhotos,resolvePhotoProduct,resolvePhotoVariant} from './dbk198b-visual-shopping';
 import {scopedVariantChoice,currentShoppingDialogue} from './dbk198-variant-context';
 import 'server-only';
@@ -11,7 +12,7 @@ import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
 import {cleanError} from './dbk36-production-core';
 import {explicitPaperSizes,relevantProducts,exactCatalogueIdentity,catalogueSku,shoppingBudget,budgetProducts,productImage,naturalCommand,contextualRequest,resolveShoppingProduct,selectVariant,purchaseFollowup,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
-import {checkoutIntent,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
+import {checkoutIntent,paymentPromptRepair,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
 import {getPublishedKnowledge} from './dbk155-knowledge';
 import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayPayer,deliveryTiming} from './dbk178-policy';
 import {namedOrderRequest,namedOrderCandidates,parseDeliveryContext,deliveryMethod} from './dbk167-order-context';
@@ -381,7 +382,6 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   let basketAction=!visual&&!requestedEdits?cartIntent(text):null;
   if(!visual&&!basketAction&&/^(?:all|all items|everything|all of them)[.!]?$/i.test(text))basketAction=cartIntent(text,await previousReply());
-  if(basketAction?.kind==='choose')return reply(CART_CHOICE);
   const resetCartChoices=async()=>{await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;};
   const paymentCartWarning=async()=>{
     if(bsuidOnly)return '';
@@ -396,6 +396,140 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     await db`UPDATE public.dbk36_wa_carts SET last_viewed_product_id=${null},updated_at=now() WHERE wa_id=${waId}`;
     return reply('I’ve cleared your cart. It is now empty. Tell me what you’d like to shop for next.'+await paymentCartWarning());
   }
+  // A draft selection and the existing cart are different objects. Never
+  // remove/change an older cart line based on an ambiguous selection reference.
+  if(!visual&&(requestedEdits||basketAction?.kind==='remove'||basketAction?.kind==='keep'||basketAction?.kind==='choose')&&!/\b(?:cart|basket|kikapu)\b/i.test(originalText)){
+    const previous=await previousReply();
+    if(!previous.includes(CART_MENU)&&!previous.startsWith(REMOVE_MENU)){
+      const rows=await db`SELECT product_ids,browse_context FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND updated_at>now()-interval '15 minutes'`;
+      if(readMultiDraft(rows[0]?.browse_context))return reply('Do you mean the products we are currently selecting, or items already in your cart? Your cart is unchanged. You can say “cancel selection” to start your selection again.');
+    }
+  }
+  // DBK200: separate multiple catalogue products from quantities and cart menu
+  // numbers. Use only the last accepted list and persisted IDs. No model action
+  // or learned example can add items, confirm a quote, or initiate payment.
+  if(!visual&&!basketAction&&!requestedEdits){
+    const last=await previousReply();
+    const rows=await db`SELECT product_ids,browse_context FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND (updated_at>now()-interval '15 minutes' OR browse_context ? 'multiSelection')`;
+    const raw=rows[0]?.browse_context;
+    let draft=readMultiDraft(raw);
+    if(draft)draft=structuredClone(draft);
+    const hasDraft=!!raw&&typeof raw==='object'&&'multiSelection' in raw;
+    const abandon=async()=>{await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND browse_context=${JSON.stringify(raw)}::jsonb`;};
+    const newTopic=/^(?:search(?: for)?|find|show me|do you have|mko na|mna|uko na|continue shopping|start over)\b/i.test(originalText)&&!/^show me (?:them|both|the (?:photos|pictures|options))/i.test(originalText);
+    if(hasDraft&&!draft){await abandon();if(!newTopic)return reply('Your product selection has expired. Please choose the products again before checking out. Nothing has been added.');}
+    if(draft&&(/^(?:no|no thanks|hapana|never mind|cancel selection|discard selection)[.!]*$/i.test(originalText)||newTopic)){
+      await abandon();draft=null;if(!newTopic)return reply('I’ve discarded that selection. Your existing cart is unchanged.');
+    }
+    // Check only actual numbered lists, not generic shopping history or photos.
+    if(draft||last.includes('You can choose by name or number.')){
+      const snapshot=await catalogue();
+      const ids=Array.isArray(rows[0]?.product_ids)?rows[0].product_ids as string[]:[];
+      const options=ids.map(id=>snapshot.products.find(p=>p.id===id));
+      const selection=!draft&&!newTopic?multiReference(originalText,options.every(Boolean)?options as SaleItem[]:[],last):null;
+      if(selection?.kind==='invalid')return reply('Which products did you mean? Please choose valid numbers from the latest product list, or tell me their names. Nothing has been added.'+(snapshot.fresh&&options.length>=2&&options.every((p,i)=>p&&last.includes(`${i+1}. ${safe(p.name)} — `)&&last.includes('/shop/'+encodeURIComponent(p.slug)))&&last.includes('You can choose by name or number.')?'\n\n'+options.map((p,i)=>`${i+1}. ${safe(p!.name)} — ${money(p!.price)}\nhttps://decorbykasiwa.co.ke/shop/${encodeURIComponent(p!.slug)}`).join('\n\n')+'\n\nYou can choose by name or number.':''));
+      if(draft||selection?.kind==='selected'){
+        if(!snapshot.fresh)return reply('I need to refresh the catalogue before confirming these products. Nothing has been added.');
+        if(conversation[0]?.staff_review_reason==='Wholesale enquiry')return reply('Our team needs to confirm your wholesale rate first. Nothing has been added.');
+        if(!bsuidOnly){const order=await productionCustomerOrder(waId);if(order&&['starting','prompt_sent','review_required'].includes(String(order.status)))return paymentStatus();}
+        const initial=!draft;
+        if(!draft&&selection?.kind==='selected')draft=makeMultiDraft(selection.ids);
+        if(!draft)return reply('Please choose the products again.');
+        const currentDraft=draft;
+        const products=snapshot.products;
+        const selected=currentDraft.items.map(i=>ids.includes(i.productId)?products.find(p=>p.id===i.productId):undefined);
+        if(selected.some(p=>!p||!browseInStock(p)))return reply('I can’t confirm availability for every selected product. Choose another product or ask our team to check. Nothing has been added.');
+        const labels=selected.map(p=>safe(p!.name));
+        const priceGuide=selected.map(p=>{const price=p!.variants?Math.min(...(p!.variantOptions||[]).filter(v=>v.stockQuantity!==null&&v.stockQuantity>0).map(v=>v.price)):p!.price;return `${safe(p!.name)} — ${p!.variants?'options from ':''}${money(price)} each`;}).join('\n');
+        if(!initial&&/^(?:can i see|show(?: me)?|send(?: me)?|nionyeshe|nitumie) (?:them|both|(?:the |their )?(?:photos?|pictures?|images?)(?: of (?:them|both))?|picha(?: zao)?)[.!?]*$/i.test(originalText))return {reply:labels.join(' and ')+'. These are the catalogue reference photos. Tell me which quantities or options you prefer.',images:productPhotos(selected as SaleItem[],p=>`${safe(p.name)} — https://decorbykasiwa.co.ke/shop/${encodeURIComponent(p.slug)}`)};
+        if(!initial&&currentDraft.items.some(i=>!i.lines.length)&&/\b(?:how much|price|bei|ni ngapi)\b/i.test(originalText))return reply(priceGuide+'\nTell me the quantities and any options you prefer so I can confirm the exact total.');
+        const save=async()=>{
+          currentDraft.expiresAt=Date.now()+ttl;
+          const next=JSON.stringify({query:'',category:null,seen:ids,asked:false,photo:false,multiSelection:currentDraft});
+          const saved=await db`UPDATE public.dbk155_wa_shortlists SET browse_context=${next}::jsonb,pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL,pending_purchase_product_id=NULL,pending_purchase_stage=NULL,updated_at=now() WHERE wa_id=${waId} AND product_ids=${JSON.stringify(ids)}::jsonb AND browse_context IS NOT DISTINCT FROM ${raw==null?null:JSON.stringify(raw)}::jsonb AND updated_at>now()-interval '15 minutes' RETURNING wa_id`;
+          return saved.length===1;
+        };
+        const pending=currentDraft.items.find(i=>!i.lines.length);
+        const index=pending?currentDraft.items.indexOf(pending):-1;
+        const item=index>=0?selected[index]!:undefined;
+        if(!initial&&pending&&item){
+          if(pending.quantity===null){
+            const q=multiQuantity(originalText);
+            if(q){
+              if(q.quantity<1||q.quantity>20)return reply('Please choose between 1 and 20 pieces per product.');
+              const targets=q.each?currentDraft.items.filter(i=>i.quantity===null):[pending];
+              for(const target of targets){const product=products.find(p=>p.id===target.productId)!;if(!product.variants&&(product.stockQuantity===null||product.stockQuantity<q.quantity))return reply(`I can’t confirm ${q.quantity} × ${safe(product.name)} in stock. Nothing has been added.`);}
+              for(const target of targets){const product=products.find(p=>p.id===target.productId)!;target.quantity=q.quantity;if(!product.variants)target.lines=[{variantId:'',quantity:q.quantity}];}
+            }
+          }else if(item.variants&&pending.offered.length){
+            const variants=await variantOptions(item);
+            const offered=pending.offered.map(id=>variants.find(v=>v.id===id));
+            if(offered.some(v=>!v))return reply('The available options have changed. Please start this selection again. Nothing has been added.');
+            const choice=scopedVariantChoice(originalText,item,offered as SalesVariant[],pending.quantity);
+            if(choice?.kind==='distribution')return reply(`How many of each ${safe(item.name)} option would you like? ${choice.variants.map(v=>safe(v.label)).join(' and ')}. Total pieces: ${pending.quantity}.`);
+            if(choice?.kind==='selected'){
+              if(choice.variants.some(x=>x.variant.stockQuantity===null||x.variant.stockQuantity<x.quantity))return reply('I can’t confirm enough stock for those options. Nothing has been added.');
+              pending.lines=choice.variants.map(x=>({variantId:x.variant.id,quantity:x.quantity}));
+            }
+          }
+        }
+        const next=currentDraft.items.find(i=>!i.lines.length);
+        if(next){
+          const p=products.find(p=>p.id===next.productId)!;
+          let answer=reply(`${initial?'You selected '+labels.join(' and ')+'.\n'+priceGuide+'\n\n':''}How many ${safe(p.name)} would you like?${initial?' You can also tell me how many of each.':''}`);
+          if(next.quantity!==null&&p.variants){
+            const variants=await variantOptions(p);
+            const available=next.offered.length?next.offered.map(id=>variants.find(v=>v.id===id)).filter((v):v is SalesVariant=>!!v):variants.filter(v=>v.stockQuantity!==null&&v.stockQuantity>0).slice(0,8);
+            if(!available.length||next.offered.length&&available.length!==next.offered.length)return reply('I can’t confirm those options right now. Nothing has been added.');
+            const hadOffered=next.offered.length>0;
+            next.offered=available.map(v=>v.id);
+            answer=reply(`For your ${next.quantity} × ${safe(p.name)}, which option would you like?\n\n${available.map((v,i)=>`${i+1}. ${safe(v.label)} — ${money(v.price)}`).join('\n')}`);
+            const photos=variantPhotos(p,available,(product,v)=>`${safe(product.name)} — ${safe(v.label)} — ${money(v.price)}`);
+            if(photos.length&&!hadOffered)answer.images=photos;
+          }
+          if(!await save())return reply('Your selection changed. Please choose the products again. Nothing has been added.');
+          return answer;
+        }
+        // Re-read verified prices and variant stock for every line before the
+        // confirmation and again on the subsequent explicit add request.
+        const lines:Array<{productId:string;variantId:string;quantity:number;label:string;subtotal:number}>=[];
+        for(const entry of currentDraft.items){
+          const p=products.find(p=>p.id===entry.productId)!;
+          const variants=p.variants?await variantOptions(p):[];
+          for(const l of entry.lines){
+            const v=variants.find(v=>v.id===l.variantId);
+            const stock=p.variants?v?.stockQuantity:p.stockQuantity;
+            if((p.variants&&!v)||(!p.variants&&l.variantId)||stock==null||stock<l.quantity)return reply(`Stock for ${safe(p.name)} has changed. Nothing has been added.`);
+            const subtotal=Math.round(whatsappQuantityUnitPrice(p,l.quantity,v?.price??p.price)*100)*l.quantity;
+            if(!Number.isSafeInteger(subtotal)||subtotal<=0)return reply('I can’t verify the selected prices. Nothing has been added.');
+            lines.push({...l,productId:p.id,label:safe(p.name)+(v?' ('+safe(v.label)+')':''),subtotal});
+          }
+        }
+        const summary=lines.map(l=>`${l.quantity} × ${l.label} — ${money(l.subtotal/100)}`).join('\n')+`\nSelected items total: ${money(lines.reduce((n,l)=>n+l.subtotal,0)/100)}`;
+        const confirm=summary+'\n\nWould you like me to add these items to your cart?';
+        const assent=!/[?]/.test(originalText)&&/^(?:yes(?: please)?|ndio|ndiyo|add (?:these|them|all)(?: items)? to (?:my |the )?cart)[.!]*$/i.test(originalText);
+        if(initial||!assent||last!==confirm){if(!await save())return reply('Your selection changed. Please choose again.');return reply(confirm);}
+        const existing=await cart(waId,products);
+        if(existing.invalid||existing.lines.length+lines.length>12||existing.lines.some(l=>lines.some(n=>n.productId===l.item.id&&n.variantId===l.variantId)))return reply('Some selected items are already in your cart, or the cart needs review. Nothing has been changed.\n'+cartSummary(existing));
+        if(!bsuidOnly)await cancelProductionQuote(waId);
+        // All rows or none: consume the exact draft and insert in one statement.
+        // The production webhook already serialises inbound chat per customer.
+        const added=await db`WITH dbk200_wanted AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(lines.map(({productId,variantId,quantity})=>({productId,variantId,quantity})))}::jsonb) AS x("productId" text,"variantId" text,quantity int)), claimed AS (
+          DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND product_ids=${JSON.stringify(ids)}::jsonb AND browse_context=${JSON.stringify(raw)}::jsonb AND updated_at>now()-interval '15 minutes'
+          AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders p WHERE p.wa_id=${waId} AND p.checkout_abandoned_at IS NULL AND p.status IN ('quoted','starting','prompt_sent','review_required'))
+          AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_cart_items c JOIN dbk200_wanted w ON w."productId"=c.product_id AND w."variantId"=c.variant_id WHERE c.wa_id=${waId})
+          AND (SELECT count(*) FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId})+(SELECT count(*) FROM dbk200_wanted)<=12 RETURNING wa_id
+        ), inserted AS (INSERT INTO public.dbk36_wa_cart_items(wa_id,product_id,variant_id,quantity) SELECT claimed.wa_id,w."productId",w."variantId",w.quantity FROM claimed CROSS JOIN dbk200_wanted w RETURNING product_id) SELECT product_id FROM inserted`.catch(()=>{console.warn('DBK200_MULTI_CART_WRITE_UNCERTAIN');return [];});
+        if(added.length!==lines.length)return reply('I couldn’t confirm the cart update. Please review your cart before trying again.');
+        return reply(`I've added your selected products.\n${summary}\n\n${cartSummary(await cart(waId,products))}\n\nWould you like to place your order?`);
+      }
+    }
+  }
+  if(!visual&&!basketAction&&!requestedEdits&&/^\s*\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|na)\s+|\s*&\s*)\d{1,2})+[.!]*$/i.test(originalText)){
+    const pending=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '15 minutes'`;
+    if(!pending.length)return reply('Which products did you mean? Please choose from the latest product list, or tell me their names. Nothing has been added.');
+  }
+  if(basketAction?.kind==='choose')return reply(CART_CHOICE);
   // Consent is valid only for the current quote and the immediately preceding,
   // server-generated payment question, never an AI-generated offer.
   const paymentQuestion=(o:FulfilmentOrder)=>{
@@ -405,6 +539,14 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       ?`${prefix} Shall I send an M-PESA payment prompt for ${money(Number(o.amount_kes))} to your WhatsApp number? Say “send M-PESA prompt”${process.env.DBK178_ALTERNATE_PAYER_ENABLED==='YES'?' or “use another number”':''}.`
       :`${prefix} Shall I send an M-PESA payment prompt for ${money(Number(o.amount_kes))} to ${displayPayer(payer)}? Please ensure the phone owner agrees. Say “send M-PESA prompt” or “use another number”.`;
   };
+  // Misspelt payment words recover the exact server-owned quote question;
+  // never interpret a fuzzy match as explicit financial consent.
+  if(!visual&&!basketAction&&!bsuidOnly&&cmd!=='PAY'&&paymentPromptRepair(originalText)){
+    const order=await productionCustomerOrder(waId);
+    if(order&&['starting','prompt_sent','review_required'].includes(String(order.status)))return paymentStatus();
+    if(order?.status==='quoted'&&fulfilmentConfirmed(order)&&new Date(String(order.expires_at)).getTime()>Date.now()&&(!deliveryContext||order.fulfillment_mode==='delivery'&&order.delivery_location===deliveryContext.location&&order.delivery_county===deliveryContext.county)&&conversation[0]?.staff_review_reason!=='Wholesale enquiry')return reply(paymentQuestion(order as FulfilmentOrder));
+    return reply('Please confirm your items and delivery or collection first. No payment has been requested.');
+  }
   // Collection is a fulfilment choice, not a new checkout or payment consent.
   // Reuse the active, already validated pickup quote. The database checks the
   // exact reference and current basket; payProductionCheckout still revalidates

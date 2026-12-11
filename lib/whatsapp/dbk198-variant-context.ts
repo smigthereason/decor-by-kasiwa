@@ -1,3 +1,4 @@
+import {cartIntent} from './dbk176-cart-intent';
 import {selectVariant,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
 const norm=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
 const singular=(s:string)=>s.split(' ').map(w=>w.length>3&&w.endsWith('s')&&!w.endsWith('ss')?w.slice(0,-1):w).join(' ');
@@ -23,6 +24,6 @@ export function scopedVariantChoice(text:string,item:SalesProduct,options:SalesV
 }
 /** Discard pre-reset shopping context when assembling model history. */
 export function currentShoppingDialogue<T extends {role:string;text:string}>(dialogue:T[]):T[]{
- let start=0;for(let i=0;i<dialogue.length;i++)if(dialogue[i].role==='customer'&&/^(?:please )?(?:(?:clear|empty) (?:my |the )?(?:cart|basket)|start shopping|start over|restart|menu|continue shopping)(?: please)?[.!?]*$/i.test(dialogue[i].text.trim()))start=i+1;
+ let start=0;for(let i=0;i<dialogue.length;i++)if(dialogue[i].role==='customer'&&(cartIntent(dialogue[i].text)?.kind==='clear'||/^(?:please )?(?:(?:clear|empty) (?:my |the )?(?:cart|basket)|start shopping|start over|restart|menu|continue shopping)(?: please)?[.!?]*$/i.test(dialogue[i].text.trim())))start=i+1;
  return dialogue.slice(start);
 }

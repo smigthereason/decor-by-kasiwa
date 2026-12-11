@@ -5,6 +5,8 @@ export const CART_CHOICE='Would you like to clear the entire cart or remove a sp
 export function cartIntent(text:string,previous=''):CartIntent|null{
   const t=norm(text).replace(/^please /,'').replace(/ please$/,'');
   if(/\b(?:don't|dont|do not|never|if|how (?:can|do|to)|should i|can i)\b/.test(t))return null;
+  // Explicit cart deletion in code-switched Kenyan conversation; not product discovery.
+  if(/^(?:(?:futa|safisha) (?:cart|basket)(?: yangu| yote)?|(?:futa|safisha|ondoa|toa) (?:cart|basket|kikapu) (?:yangu|changu|yote|chote))(?: tafadhali)?$/.test(t)&&!text.includes('?'))return {kind:'clear'};
   if(/^(?:cart|basket|my cart|my basket|display (?:my |the )?(?:cart|basket)|(?:show|view|check|list|see) (?:me )?(?:my |the )?(?:cart|basket)|what(?: is|'s) in my cart|what is my total|my total|nionyeshe cart)$/.test(t))return {kind:'view'};
   const keep=/^(?:(?:remove|delete|cancel|clear) (?:all|everything)(?: (?:the |my )?(?:items|products))?(?: (?:from|in) (?:my |the )?(?:cart|basket))? (?:and (?:leave|keep)(?: only)?|except|but (?:leave|keep)(?: only)?)|(?:keep|leave) only) (.+)$/.exec(t);
   if(keep)return {kind:'keep',target:keep[1]};
