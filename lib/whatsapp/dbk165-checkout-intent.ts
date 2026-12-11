@@ -59,3 +59,24 @@ export function paymentPromptRepair(text:string):boolean{
   const distance=(a:string,b:string)=>{let prev=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){const next=[i];for(let j=1;j<=b.length;j++)next[j]=Math.min(next[j-1]+1,prev[j]+1,prev[j-1]+Number(a[i-1]!==b[j-1]));prev=next;}return prev[b.length];};
   return ['prompt','push','request'].some(w=>word!==w&&distance(word,w)===1)&&!['prompt','push','request'].includes(word);
 }
+
+/** Location assent is deliberately separate from (and broader than) payment assent. */
+export function deliveryAssent(text:string):boolean{
+  return !text.includes('?')&&/^(?:yes(?: please| correct| it is| that is correct| that's right| that's correct)?|yeah|yep|correct|that is correct|that's correct|that's right|exactly|sure|ndio|ndiyo|sawa|ni hapo|hapo sawa|ni kweli|hiyo ndio|hiyo ndiyo|kabisa)$/.test(norm(text));
+}
+export function deliveryRejection(text:string):boolean{
+  return /^(?:no(?: thanks| it is not| that's not right)?|hapana|sio hapo|si hapo|siyo hapo)$/.test(norm(text));
+}
+/** Compatibility for questions sent before persisted confirmation state existed.
+ * Accept only one actual Kenyan county in a question about the saved destination.
+ * No financial permission can be derived from this function. */
+export function countyFromDeliveryQuestion(last:string,town:string):string|null{
+  if(!last||!town||last.length>350||/\b(?:payment|mpesa|m-pesa|stk|prompt|pay|not|never|instead)\b/i.test(last)||!(/\?/.test(last)||/please confirm/i.test(last)))return null;
+  const normalized=key(last),target=key(town);
+  if(!/\b(?:delivery|deliver|county)\b/.test(normalized)||!(/\b(?:confirm|correct|right|is this|is that|is your|is it|ndio|ndiyo)\b/.test(normalized)))return null;
+  const matches=counties.filter(c=>(' '+normalized+' ').includes(' '+key(c)+' county '));
+  if(matches.length!==1)return null;
+  // Legacy server question did not include the town; natural questions must.
+  if(!(' '+normalized+' ').includes(' '+target+' ')&&!/^is your delivery county /.test(normalized))return null;
+  return matches[0];
+}

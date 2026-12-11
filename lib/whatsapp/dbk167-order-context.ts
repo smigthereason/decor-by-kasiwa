@@ -37,12 +37,16 @@ export function namedOrderCandidates(query: string, products: SalesProduct[]): S
   }) : products;
   return relevantProducts(query, scoped, scoped.length);
 }
-export type DeliveryContext = {location: string; county: string; method?: string};
+export const CHECKOUT_CONTEXT_MS=24*60*60*1000;
+export type CountyConfirmation={county:string;prompt:string;expiresAt:number;checkoutReference?:string};
+export type DeliveryContext = {location: string; county: string; method?: string; countyConfirmation?:CountyConfirmation};
 export function parseDeliveryContext(value: unknown): DeliveryContext | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   if (typeof v.location !== 'string' || !v.location || v.location.length > 70 || typeof v.county !== 'string' || v.county.length > 40) return null;
-  return {location:v.location, county:v.county, ...(typeof v.method === 'string' && v.method.length <= 60 ? {method:v.method} : {})};
+  const c=v.countyConfirmation as Partial<CountyConfirmation>|undefined;
+  const pending=!v.county&&c&&typeof c.county==='string'&&c.county.length<=40&&typeof c.prompt==='string'&&c.prompt.length>0&&c.prompt.length<=300&&typeof c.expiresAt==='number'&&Number.isSafeInteger(c.expiresAt)&&c.expiresAt<=Date.now()+CHECKOUT_CONTEXT_MS?{county:c.county,prompt:c.prompt,expiresAt:c.expiresAt,...(typeof c.checkoutReference==='string'&&/^DBKWA[A-Z0-9]{7}$/.test(c.checkoutReference)?{checkoutReference:c.checkoutReference}:{})}:undefined;
+  return {location:v.location, county:v.county, ...(pending?{countyConfirmation:pending}:{}), ...(typeof v.method === 'string' && v.method.length <= 60 ? {method:v.method} : {})};
 }
 const key = (s: string) => s.toLowerCase().replace(/[-’']/g,' ').replace(/\s+/g,' ').trim();
 export function deliveryChoices(county:string, zones:DeliveryZone[], countyApproved:boolean):DeliveryZone[] {
