@@ -11,6 +11,7 @@ import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
   confirmProductionPickup,cancelProductionQuote,reviewCustomerPayment,abandonUnidentifiedCheckout,abandonedCustomerPayment,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
 import {cleanError} from './dbk36-production-core';
 import {explicitPaperSizes,relevantProducts,exactCatalogueIdentity,catalogueSku,shoppingBudget,budgetProducts,productImage,naturalCommand,contextualRequest,resolveShoppingProduct,selectVariant,purchaseFollowup,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
+import {aiMessageBlocked} from './dbk202-ai-budget';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
 import {checkoutIntent,paymentPromptRepair,deliveryAssent,deliveryRejection,countyFromDeliveryQuestion,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
 import {getPublishedKnowledge} from './dbk155-knowledge';
@@ -690,6 +691,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         const ambiguous=/^thika$/i.test(location);
         const suggestion=ambiguous?null:await suggestDeliveryCounty(location,counties);
         const county=suggestion&&counties.includes(suggestion)?suggestion:null;
+        if(!county&&aiMessageBlocked())await flagReview('Delivery quote');
         const prompt=county?`${safe(location)} is in ${county} County. Is this the delivery area for your order?`:ambiguous?'Please confirm the town or area and its correct county: Kiambu or Muranga for Thika.':'I couldn’t identify that town confidently. Which county is it in?';
         deliveryContext={location,county:'',...(county?{countyConfirmation:{county,prompt,expiresAt:Date.now()+CHECKOUT_CONTEXT_MS,...(checkoutReference?{checkoutReference}:{})}}:{})};
         await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
@@ -1080,6 +1082,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const previous=await readBrowse();
     const captionQuery=browseSearchText(text.replace(/\b(?:this|that|same) (?:size|design|colour|color)\b/gi,'').replace(/\b(?:this|that)\b/gi,'').trim(),products);
     const query=visual.query||captionQuery||visual.searchTerms?.[0]||previous.state?.query||'';
+    if(visual.visionStatus==='unavailable'&&!query&&!visual.imageUrl&&aiMessageBlocked()){await flagReview('Product search');return reply('I couldn’t check the photo right now. I’ve flagged it for our team. You can also send the product name.');}
     if(visual.visionStatus==='unavailable'&&!query&&!visual.imageUrl){await saveEmptyBrowse({query:'',category:null,seen:[],asked:true,photo:true});return reply('I couldn’t read the photo just now. What type of product is it?');}
     const terms=(visual.searchTerms||[]).slice(0,8);
     if(!fresh)return browsePage(query,null,true,[],false,false,terms);
@@ -1745,6 +1748,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     // No arbitrary keyword search after a failed/ambiguous plan. Explicit search phrases may use a safe deterministic fallback.
     if(!plan&&/^(?:do you have|i(?:'m| am) looking for|show me|find|search for|nataka|mnazo)\b/i.test(text))return showSearch(directQuery||text);
+    if(!plan&&aiMessageBlocked()){await flagReview('Customer needs assistance');return reply('I’m having trouble checking that right now. I’ve flagged your enquiry for our team so they can help you continue.');}
     return reply(options.length===1?`Are you asking about ${safe(options[0].name)}? Tell me how many you want, or ask about a different product.`:'What would you like to find? A product name or photo is enough.');
   }
   return reply("What are you looking for? Send me a name or photo and I’ll help you find it.");

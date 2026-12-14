@@ -2,6 +2,7 @@ import 'server-only';
 import {createHmac} from 'node:crypto';
 import {neon} from '@neondatabase/serverless';
 import {ensureInboundImage,analyzeInboundImage,referencedVisual,referenceQuestion} from './dbk166-inbound-media';
+import {withAiMessage} from './dbk202-ai-budget';
 import {handleProductionChat} from './dbk36-production-chat';
 const phone=/^254(?:7|1)\d{8}$/;
 // Only explicit user-scoped WhatsApp IDs. Not a substitute for a verified phone.
@@ -158,6 +159,7 @@ export async function processProductionWhatsAppQueue(limit=3){
       // A human-owned conversation remains silent until staff explicitly resumes AI.
       const stillBot=async()=>!settings||(await sql`SELECT wa_id FROM public.dbk36_wa_conversations WHERE wa_id=${wa} AND mode='bot' AND reply_lock=${lock}`).length===1;
       if(m.mode==='bot'&&(!settings?.pilot||settings.phones.includes(wa))&&await stillBot()){
+        await withAiMessage(id,async()=>{
         const text=String(m.message_text);
         // Never interpret an image caption or vision output as payment consent.
         const image=m.message_type==='image'?await ensureInboundImage(id):null;
@@ -171,6 +173,7 @@ export async function processProductionWhatsAppQueue(limit=3){
             for(const image of (answer.images||[]).slice(0,5)){if(!await stillBot())break;await sendRecordedWhatsApp(wa,lock+':'+(++index),'AI','Kasiwa',image.caption,image.url);}
           }
         }
+        });
       }
       await sql`UPDATE public.dbk36_wa_messages SET status='done',updated_at=now() WHERE id=${id}::uuid AND status='processing'`;
       out.processed++;

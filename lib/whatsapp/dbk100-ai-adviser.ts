@@ -1,4 +1,5 @@
 import 'server-only';
+import {budgetedOpenAI} from './dbk202-ai-budget';
 import {KASIWA_SHORTLIST_INTRO,KASIWA_AI_INTRO_POLICY} from './dbk122-kasiwa-policy';
 /** DBK-100 natural-language assistant for the *existing* production bot.
  * LLM can only write a brief introduction. The products, prices and links
@@ -17,7 +18,7 @@ function choose(query:string,products:Product[]):Product[]{
 async function shortIntroduction(query:string):Promise<string>{
   if(!process.env.OPENAI_API_KEY)return KASIWA_SHORTLIST_INTRO;
   try{
-    const result=await fetch('https://api.openai.com/v1/responses',{
+    const result=await budgetedOpenAI('intro','https://api.openai.com/v1/responses',{
       method:'POST',cache:'no-store',signal:AbortSignal.timeout(8000),
       headers:{'Content-Type':'application/json',Authorization:`Bearer ${process.env.OPENAI_API_KEY}`},
       body:JSON.stringify({model:'gpt-4.1-mini',store:false,max_output_tokens:65,
