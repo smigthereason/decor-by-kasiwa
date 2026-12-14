@@ -1,7 +1,7 @@
 import 'server-only';
 import {createHmac} from 'node:crypto';
 import {neon} from '@neondatabase/serverless';
-import {ensureInboundImage,analyzeInboundImage,referencedVisual,referenceQuestion} from './dbk166-inbound-media';
+import {ensureInboundImage,analyzeInboundImage,referencedVisual,referenceQuestion,referencedText} from './dbk166-inbound-media';
 import {withAiMessage} from './dbk202-ai-budget';
 import {handleProductionChat} from './dbk36-production-chat';
 const phone=/^254(?:7|1)\d{8}$/;
@@ -163,11 +163,13 @@ export async function processProductionWhatsAppQueue(limit=3){
         const text=String(m.message_text);
         // Never interpret an image caption or vision output as payment consent.
         const image=m.message_type==='image'?await ensureInboundImage(id):null;
+        const quoted=m.message_type!=='image'&&m.context_provider_id?await referencedText(wa,String(m.context_provider_id)):undefined;
         const visual=m.message_type==='image'?{...await analyzeInboundImage(image,text),...(image?{image}:{})}:
-          m.context_provider_id&&referenceQuestion(text)?(await referencedVisual(wa,String(m.context_provider_id))||{query:null,visionStatus:'unavailable' as const}):undefined;
+          m.context_provider_id&&referenceQuestion(text)?(await referencedVisual(wa,String(m.context_provider_id))||(!quoted?{query:null,visionStatus:'unavailable' as const}:undefined)):undefined;
         if(await stillBot()){
-          const answer=await handleProductionChat(wa,text,visual);
-          if(await stillBot()){
+          const answer=await handleProductionChat(wa,text,visual,quoted||(m.context_provider_id&&!visual?{role:'unknown',text:''}:undefined));
+          const handoffAcknowledgement=answer.handover===true&&(await sql`SELECT c.wa_id FROM public.dbk36_wa_conversations c WHERE c.wa_id=${wa} AND c.mode='human' AND c.staff_owner_id IS NULL AND c.reply_lock=${lock} AND NOT EXISTS (SELECT 1 FROM public.dbk159_wa_outbound o WHERE o.wa_id=c.wa_id AND o.actor_id NOT IN ('AI','SYSTEM_PAYMENT') AND o.status='accepted' AND o.created_at>=c.reply_locked_at)`).length===1;
+          if(handoffAcknowledgement||await stillBot()){
             await sendRecordedWhatsApp(wa,lock+':0','AI','Kasiwa',answer.reply);
             let index=0;
             for(const image of (answer.images||[]).slice(0,5)){if(!await stillBot())break;await sendRecordedWhatsApp(wa,lock+':'+(++index),'AI','Kasiwa',image.caption,image.url);}

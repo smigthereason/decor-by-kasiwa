@@ -25,7 +25,7 @@ export function multiReference(text:string,options:SalesProduct[],last:string):S
 export type DraftLine={variantId:string;quantity:number};
 export type DraftItem={productId:string;quantity:number|null;offered:string[];lines:DraftLine[]};
 export type MultiDraft={expiresAt:number;items:DraftItem[]};
-export const ttl=15*60*1000;
+export const ttl=24*60*60*1000;
 export function readMultiDraft(raw:unknown,now=Date.now()):MultiDraft|null{
   if(!raw||typeof raw!=='object')return null;
   const d=(raw as {multiSelection?:MultiDraft}).multiSelection;

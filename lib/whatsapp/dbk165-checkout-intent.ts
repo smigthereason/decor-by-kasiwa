@@ -33,7 +33,12 @@ export function knownCounty(location:string):string|undefined{
   const parts=location.split(',').map(x=>x.trim());
   if(parts.length===2){const explicit=counties.find(c=>key(c)===key(parts[1]).replace(/ county$/,'').replace(/^nairobi city$/,'nairobi'));if(!explicit)return undefined;const inferred=knownCounty(parts[0]);return inferred&&inferred!==explicit?undefined:explicit;}
   const k=key(location).replace(/ county$/,'').replace(/^county of /,'').replace(/^nairobi city$/,'nairobi');
-  return counties.find(c=>key(c)===k)||Object.prototype.hasOwnProperty.call(townMap,k)&&townMap[k]||undefined;
+  const direct=counties.find(c=>key(c)===k)||Object.prototype.hasOwnProperty.call(townMap,k)&&townMap[k]||undefined;
+  if(direct)return direct;
+  // Recognise a verified town/county pair in either order without guessing a conflicting county.
+  for(const c of counties){const ck=key(c);const town=k.startsWith(ck+' ')?k.slice(ck.length+1):k.endsWith(' '+ck)?k.slice(0,-ck.length-1):'';
+    if(town&&Object.prototype.hasOwnProperty.call(townMap,town)&&townMap[town]===c)return c;}
+  return undefined;
 }
 export function deliveryLocation(text:string,awaiting:boolean):string|null{
   const t=text.trim().replace(/\bdelivary\b/gi,'delivery').replace(/[.!?]+$/,'').replace(/,?\s+please$/i,'').trim();
@@ -62,7 +67,7 @@ export function paymentPromptRepair(text:string):boolean{
 
 /** Location assent is deliberately separate from (and broader than) payment assent. */
 export function deliveryAssent(text:string):boolean{
-  return !text.includes('?')&&/^(?:yes(?: please| correct| it is| that is correct| that's right| that's correct)?|yeah|yep|correct|that is correct|that's correct|that's right|exactly|sure|ndio|ndiyo|sawa|ni hapo|hapo sawa|ni kweli|hiyo ndio|hiyo ndiyo|kabisa)$/.test(norm(text));
+  return !text.includes('?')&&/^(?:yes(?: please| correct| it is| that is correct| that's right| that's correct| i already said that| i said that already| as i said)?|yeah|yep|correct|that is correct|that's correct|that's right|exactly|sure|ndio|ndiyo|sawa|ni hapo|hapo sawa|ni kweli|hiyo ndio|hiyo ndiyo|kabisa)$/.test(norm(text));
 }
 export function deliveryRejection(text:string):boolean{
   return /^(?:no(?: thanks| it is not| that's not right)?|hapana|sio hapo|si hapo|siyo hapo)$/.test(norm(text));
@@ -79,4 +84,9 @@ export function countyFromDeliveryQuestion(last:string,town:string):string|null{
   // Legacy server question did not include the town; natural questions must.
   if(!(' '+normalized+' ').includes(' '+target+' ')&&!/^is your delivery county /.test(normalized))return null;
   return matches[0];
+}
+
+/** Read-only delivery availability question; no payment or order intent. */
+export function deliveryEnquiry(text:string):boolean{
+ const t=norm(text);return !/\b(?:not|dont|don't|cancel|stop|pay|payment|order status|track|tracking|refund|how long|when)\b/.test(t)&&/^(?:do you (?:offer |provide |do )?deliver(?:y)?|can you deliver|is delivery available|delivery available|mnafanya delivery|mnadeliver|mna deliver|mnatoa delivery|mnaleta bidhaa|do you ship)(?: please)?$/.test(t);
 }

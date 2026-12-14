@@ -13,12 +13,12 @@ import {cleanError} from './dbk36-production-core';
 import {explicitPaperSizes,relevantProducts,exactCatalogueIdentity,catalogueSku,shoppingBudget,budgetProducts,productImage,naturalCommand,contextualRequest,resolveShoppingProduct,selectVariant,purchaseFollowup,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
 import {aiMessageBlocked} from './dbk202-ai-budget';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
-import {checkoutIntent,paymentPromptRepair,deliveryAssent,deliveryRejection,countyFromDeliveryQuestion,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
+import {checkoutIntent,paymentPromptRepair,deliveryAssent,deliveryRejection,countyFromDeliveryQuestion,deliveryEnquiry,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
 import {getPublishedKnowledge} from './dbk155-knowledge';
 import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayPayer,deliveryTiming} from './dbk178-policy';
 import {namedOrderRequest,namedOrderCandidates,parseDeliveryContext,deliveryMethod,CHECKOUT_CONTEXT_MS} from './dbk167-order-context';
 import {cartIntent,cartTarget,cartRemovalPositions,CART_CHOICE,paymentStatusIntent,glueSearchPage} from './dbk176-cart-intent';
-import {compareCataloguePhotos,type VisualLookup} from './dbk166-inbound-media';
+import {compareCataloguePhotos,type VisualLookup,type QuotedText} from './dbk166-inbound-media';
 import {wantsHuman,frustratedAutomation,wholesaleEnquiry,pointerOnly,NO_MATCH,previousMiss,cleanProductQuery,groupedMatches,visualCatalogueMatches,websiteRequest,wholesaleGroupRequest,reviewFollowup,browseCategory,browseCandidates,browseInStock,parseBrowseContext,moreProducts,browseFollowup,colourRequest,browseSearchText,browseWebsite,discoveryCandidates,sharedProductLink,linkAvailabilityFollowup,productOptionsRequest,productSizeRequest,productCustomizationRequest,explicitProductChoice,approvedSearchAlias,type BrowseContext} from './dbk166-sales-recovery';
 
 import {CART_MENU,REMOVE_MENU,customerAlias,cartMenuSelection,supportReference,existingOrderIntent,supportFollowup,personalHelp} from './dbk183h-customer-intent';
@@ -37,7 +37,7 @@ const phone=/^254(?:7|1)\d{8}$/;
 const bsuid=/^[A-Z]{2}\.[0-9]{6,32}$/;
 const money=(n:number)=>`KES ${n.toLocaleString('en-KE',{maximumFractionDigits:2})}`;
 const safe=(s:string)=>s.replace(/[\r\n*`]/g,' ').trim().slice(0,90);
-type Answer={reply:string;images?:Array<{url:string;caption:string}>};
+type Answer={reply:string;handover?:boolean;images?:Array<{url:string;caption:string}>};
 const reply=(text:string):Answer=>({reply:text});
 const sql=()=>neon(process.env.DATABASE_URL!);
 export function catalogueItem(raw:unknown):SaleItem|null{
@@ -141,7 +141,7 @@ function pairingSuggestion(item:SaleItem,cartIds:string[],products:SaleItem[]){
   const match=products.find(p=>p.id!==item.id&&!cartIds.includes(p.id)&&complementary.test(p.name)&&browseInStock(p)&&!p.variants&&p.stockQuantity!==null&&p.stockQuantity>0);
   return match?`\nIf you’re styling these together, ${safe(match.name)} (${money(match.price)}) could pair nicely. https://decorbykasiwa.co.ke/shop/${encodeURIComponent(match.slug)}`:'';
 }
-export async function handleProductionChat(waId:string,rawText:string,visual?:VisualLookup):Promise<Answer>{
+export async function handleProductionChat(waId:string,rawText:string,visual?:VisualLookup,quoted?:QuotedText):Promise<Answer>{
   const bsuidOnly=bsuid.test(waId);
   if(process.env.DBK36_WA_PRODUCTION_CHAT_ENABLED!=='YES'||!(phone.test(waId)||bsuidOnly))
     throw new Error('PRODUCTION_CHAT_GATE_OFF');
@@ -151,7 +151,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   let text=visual&&!visual.imageUrl?originalText:customerAlias(originalText);
   // Menu numbers are meaningful only after the most recent accepted server menu.
   if(!visual&&(/^(?:menu\s+|option\s+)?\d{1,2}[.!]?$/i.test(text)||/^\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|na)\s+|\s*&\s*)\d{1,2})+[.!]?$/i.test(text)||/^add to cart[.!]?$/i.test(text))){
-    try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '15 minutes' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
+    try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
       text=cartMenuSelection(text,String(rows[0]?.message_text||''))||text;}catch{/* Retain existing selection semantics. */}
   }
   const requestedEdits=visual?null:quantityEdits(text);
@@ -175,8 +175,8 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     'CANCEL CHECKOUT','CANCEL PAYMENT','PAY_PHONE','PAY_OTHER_PHONE'].includes(cmd)||(!visual&&alternatePayerRequest(text))))
     return reply('Checkout and M-PESA require phone verification. Reply STAFF and our team will assist you.');
   if(!visual&&(wantsHuman(text)||personalHelp(originalText)||/^(STAFF|HUMAN|HELP FROM STAFF)$/.test(cmd)||/^(?:CAN I|COULD I|MAY I|I WANT TO|I'D LIKE TO) (?:SPEAK|TALK) (?:TO|WITH) (?:A |THE )?(?:HUMAN|PERSON|STAFF|TEAM|SALES PERSON|AGENT|SOMEONE)$/.test(cmd))){
-    await db`UPDATE public.dbk36_wa_conversations SET mode='human',updated_at=now() WHERE wa_id=${waId}`;
-    return reply('Of course. I’ve handed this chat to our sales team. They’ll reply when available. If no one has picked up the chat, you can say “continue with Kasiwa” to keep shopping.');
+    const handed=await db`UPDATE public.dbk36_wa_conversations SET mode='human',updated_at=now() WHERE wa_id=${waId} AND mode='bot' AND staff_owner_id IS NULL RETURNING wa_id`;
+    return {...reply('Of course. I’ve handed this chat to our sales team. They’ll reply when available.'),handover:handed.length===1};
   }
   const conversation=await db`SELECT mode,delivery_context,staff_review_reason FROM public.dbk36_wa_conversations WHERE wa_id=${waId}`;
   const flagReview=async(reason:string)=>{await db`UPDATE public.dbk36_wa_conversations SET staff_review_reason=CASE WHEN staff_review_reason='Wholesale enquiry' THEN staff_review_reason WHEN ${reason} IN ('Stock verification','Product search','Customer needs assistance') AND staff_review_reason IN ('Payment initiation','Delivery quote','Advertised offer verification','Wholesale group','Existing order support') THEN staff_review_reason ELSE ${reason} END,updated_at=now() WHERE wa_id=${waId}`;};
@@ -191,7 +191,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // A verified payment notice is the latest conversation context, not an
   // invitation to charge again. Check only actual accepted system notices.
   if(!visual&&!bsuidOnly&&/^(?:yes(?: please)?|yeah|sure|sawa|ndio|ndiyo|no(?: thanks| thank you)?|not now|thanks|thank you|asante)[.!]*$/i.test(text)){
-    const recent=await db`SELECT actor_id,message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '15 minutes' ORDER BY created_at DESC,request_id DESC LIMIT 1`.catch(()=>[]);
+    const recent=await db`SELECT actor_id,message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`.catch(()=>[]);
     if(recent[0]?.actor_id==='SYSTEM_PAYMENT'&&String(recent[0].message_text||'').endsWith('Would you like to continue shopping?')){
       if(/^(?:yes|yeah|sure|sawa|ndio|ndiyo)/i.test(text)){await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;return reply('Of course 😊 What else would you like to shop for? Send a product name or photo.');}
       if(/^(?:no|not now)/i.test(text))return reply('Thank you for shopping with Decor By Kasiwa 😊 We’re here whenever you need us.');
@@ -305,10 +305,12 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   let cachedPreviousReply:string|undefined;
   const recentActionReply=async()=>{
     if(cachedPreviousReply!==undefined)return cachedPreviousReply;
-    try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '15 minutes' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
+    try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
     return cachedPreviousReply=String(rows[0]?.message_text||'');}catch{return cachedPreviousReply='';}
   };
-  // 24-hour conversational context. Never use this for payment assent, payer input or stale cart mutations.
+  // Financial consent uses a separate short window plus the current verified quote.
+  const recentPaymentReply=async()=>{try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '15 minutes' ORDER BY created_at DESC,request_id DESC LIMIT 1`;return String(rows[0]?.message_text||'');}catch{return '';}};
+  // 24-hour conversational context. Never use this to authorize payment.
   let cachedContextReply:string|undefined;
   const previousReply=async()=>{
     if(cachedContextReply!==undefined)return cachedContextReply;
@@ -404,7 +406,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   if(!visual&&(requestedEdits||basketAction?.kind==='remove'||basketAction?.kind==='keep'||basketAction?.kind==='choose')&&!/\b(?:cart|basket|kikapu)\b/i.test(originalText)){
     const previous=await recentActionReply();
     if(!previous.includes(CART_MENU)&&!previous.startsWith(REMOVE_MENU)){
-      const rows=await db`SELECT product_ids,browse_context FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND updated_at>now()-interval '15 minutes'`;
+      const rows=await db`SELECT product_ids,browse_context FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND updated_at>now()-interval '24 hours'`;
       if(readMultiDraft(rows[0]?.browse_context))return reply('Do you mean the products we are currently selecting, or items already in your cart? Your cart is unchanged. You can say “cancel selection” to start your selection again.');
     }
   }
@@ -413,7 +415,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // or learned example can add items, confirm a quote, or initiate payment.
   if(!visual&&!basketAction&&!requestedEdits){
     const last=await recentActionReply();
-    const rows=await db`SELECT product_ids,browse_context FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND (updated_at>now()-interval '15 minutes' OR browse_context ? 'multiSelection')`;
+    const rows=await db`SELECT product_ids,browse_context FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND (updated_at>now()-interval '24 hours' OR browse_context ? 'multiSelection')`;
     const raw=rows[0]?.browse_context;
     let draft=readMultiDraft(raw);
     if(draft)draft=structuredClone(draft);
@@ -449,7 +451,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         const save=async()=>{
           currentDraft.expiresAt=Date.now()+ttl;
           const next=JSON.stringify({query:'',category:null,seen:ids,asked:false,photo:false,multiSelection:currentDraft});
-          const saved=await db`UPDATE public.dbk155_wa_shortlists SET browse_context=${next}::jsonb,pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL,pending_purchase_product_id=NULL,pending_purchase_stage=NULL,updated_at=now() WHERE wa_id=${waId} AND product_ids=${JSON.stringify(ids)}::jsonb AND browse_context IS NOT DISTINCT FROM ${raw==null?null:JSON.stringify(raw)}::jsonb AND updated_at>now()-interval '15 minutes' RETURNING wa_id`;
+          const saved=await db`UPDATE public.dbk155_wa_shortlists SET browse_context=${next}::jsonb,pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL,pending_purchase_product_id=NULL,pending_purchase_stage=NULL,updated_at=now() WHERE wa_id=${waId} AND product_ids=${JSON.stringify(ids)}::jsonb AND browse_context IS NOT DISTINCT FROM ${raw==null?null:JSON.stringify(raw)}::jsonb AND updated_at>now()-interval '24 hours' RETURNING wa_id`;
           return saved.length===1;
         };
         const pending=currentDraft.items.find(i=>!i.lines.length);
@@ -518,7 +520,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         // All rows or none: consume the exact draft and insert in one statement.
         // The production webhook already serialises inbound chat per customer.
         const added=await db`WITH dbk200_wanted AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(lines.map(({productId,variantId,quantity})=>({productId,variantId,quantity})))}::jsonb) AS x("productId" text,"variantId" text,quantity int)), claimed AS (
-          DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND product_ids=${JSON.stringify(ids)}::jsonb AND browse_context=${JSON.stringify(raw)}::jsonb AND updated_at>now()-interval '15 minutes'
+          DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND product_ids=${JSON.stringify(ids)}::jsonb AND browse_context=${JSON.stringify(raw)}::jsonb AND updated_at>now()-interval '24 hours'
           AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_prod_payment_orders p WHERE p.wa_id=${waId} AND p.checkout_abandoned_at IS NULL AND p.status IN ('quoted','starting','prompt_sent','review_required'))
           AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_cart_items c JOIN dbk200_wanted w ON w."productId"=c.product_id AND w."variantId"=c.variant_id WHERE c.wa_id=${waId})
           AND (SELECT count(*) FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId})+(SELECT count(*) FROM dbk200_wanted)<=12 RETURNING wa_id
@@ -529,7 +531,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
   }
   if(!visual&&!basketAction&&!requestedEdits&&/^\s*\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|na)\s+|\s*&\s*)\d{1,2})+[.!]*$/i.test(originalText)){
-    const pending=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '15 minutes'`;
+    const pending=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '24 hours'`;
     if(!pending.length)return reply('Which products did you mean? Please choose from the latest product list, or tell me their names. Nothing has been added.');
   }
   if(basketAction?.kind==='choose')return reply(CART_CHOICE);
@@ -567,11 +569,19 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       }catch(e){console.warn('DBK184C_PICKUP_REVIEW',cleanError(e));return reply('I couldn’t confirm collection safely. Please review your cart and try again. No payment has been requested.');}
     }
   }
+  // Read-only status of the actual payment destination, not a shopping request.
+  if(!visual&&!bsuidOnly&&/\b(?:which|what|gani|wapi|number|namba|simu|phone)\b/i.test(text)&&/\b(?:prompt|stk|mpesa|m-pesa|umetuma|sent|tuma)\b/i.test(text)&&/\b(?:which|what|gani|wapi|sent|umetuma)\b/i.test(text)){
+    const o=await productionCustomerOrder(waId);
+    if(o&&['starting','prompt_sent','review_required','paid','failed'].includes(String(o.status))){
+      const payer=String(o.payer_phone||'');
+      if(phone.test(payer))return reply(`The payment request for ${safe(String(o.reference))} is linked to ${displayPayer(payer)}. ${o.status==='paid'?'Payment is verified.':o.status==='failed'?'That attempt failed. We can review your order before trying again.':'Please don’t pay again until we confirm its status.'}`);
+    }
+  }
   let expectedPayment:{reference:string;payer:string}|undefined;
   const useOwn=!visual&&/^(?:use (?:my|this|the) (?:whatsapp )?number|use my whatsapp|same number|this number)[.!]?$/i.test(text);
-  const awaitingPayer=!visual&&!bsuidOnly&&!basketAction&&!/^(?:SEARCH\b|PRODUCTS$|SHOP$|PICKUP$|CHECKOUT$|CHECK OUT$)/.test(cmd)&&await recentActionReply()===PAYER_INPUT;
+  const awaitingPayer=!visual&&!bsuidOnly&&!basketAction&&!/^(?:SEARCH\b|PRODUCTS$|SHOP$|PICKUP$|CHECKOUT$|CHECK OUT$)/.test(cmd)&&await recentPaymentReply()===PAYER_INPUT;
   if(!visual&&!bsuidOnly&&(awaitingPayer||cmd==='PAY_OTHER_PHONE'||cmd==='PAY_PHONE'||alternatePayerRequest(text)||useOwn||cmd==='PAY'||paymentAssent(text))){
-    const last=await recentActionReply();
+    const last=await recentPaymentReply();
     const selecting=alternatePayerRequest(text)||useOwn||cmd==='PAY_OTHER_PHONE'||last===PAYER_INPUT;
     const order=await productionCustomerOrder(waId);
     const active=order&&['starting','prompt_sent','review_required'].includes(String(order.status));
@@ -589,10 +599,16 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     if(ready&&order&&(cmd==='PAY'||paymentAssent(text))){
       const payer=String(order.payer_phone??waId);
-      if(last===paymentQuestion(order as {reference:unknown;amount_kes:unknown;payer_phone?:unknown})){
+      if(last===paymentQuestion(order as {reference:unknown;amount_kes:unknown;payer_phone?:unknown})&&(!quoted||quoted.role==='assistant'&&quoted.text===last)){
         expectedPayment={reference:String(order.reference),payer};cmd='PAY';
       }else if(cmd==='PAY')return reply(paymentQuestion(order as {reference:unknown;amount_kes:unknown;payer_phone?:unknown}));
     }
+  }
+  // An answer to an older quoted message must not confirm a different current prompt.
+  if(!visual&&quoted&&paymentAssent(text)&&!(quoted.role==='assistant'&&quoted.text===await previousReply())){
+    const current=bsuidOnly?null:await productionCustomerOrder(waId);
+    if(current?.status==='quoted'&&fulfilmentConfirmed(current)&&Date.parse(String(current.expires_at))>Date.now())return reply(paymentQuestion(current));
+    return reply('I see you’re replying to an earlier message. What would you like me to do with it?');
   }
   // A yes to the exact server-generated cart question opens a quote, never an STK.
   if(!visual&&!bsuidOnly&&paymentAssent(text)&&cmd!=='PAY'){
@@ -604,7 +620,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // Do not move a pending, ambiguous purchase into delivery/checkout against an older basket.
   if(!visual&&!basketAction&&(/^(?:CHECKOUT|CHECK OUT)$/.test(cmd)||/\b(?:nataka kuorder|i want to order|i want to buy)\b.{0,45}\b(?:delivery|deliver)\b/i.test(originalText))){
     const prior=await readBrowse();const request=prior.state?.naturalRequest;
-    if(request&&request.expiresAt>Date.now()&&request.expiresAt<=Date.now()+15*60*1000&&prior.ids.length>1&&prior.ids.length<=4){
+    if(request&&request.expiresAt>Date.now()&&request.expiresAt<=Date.now()+CHECKOUT_CONTEXT_MS&&prior.ids.length>1&&prior.ids.length<=4){
       const order=bsuidOnly?null:await productionCustomerOrder(waId);
       if(order&&['starting','prompt_sent','review_required'].includes(String(order.status)))return paymentStatus();
       return reply(`Which design did you mean? ${/\b(?:delivery|deliver)\b/i.test(originalText)?'Yes, we can check delivery options. ':''}Please choose the design for your ${request.quantity} ${request.colour?safe(request.colour)+' ':''}pieces first. Nothing new has been added or charged.`);
@@ -617,6 +633,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   // Published standard rates are authoritative only after the separate settlement activation gate.
 
+  const generalDeliveryEnquiry=!visual&&deliveryEnquiry(originalText);
   const deliveryCommand=!visual&&((combinedDeliveryPayment&&!deliveryContext)||/^(DELIVERY QUOTE|QUOTE DELIVERY)$/.test(cmd)||/^(?:(?:i (?:want|need|prefer|would like)|nataka|naomba) )?delivery(?: please)?[.!]?$/i.test(text));
   const lastForLocation=!visual&&!deliveryCommand&&!basketAction&&!requestedEdits&&(/^[\p{L}][\p{L}\s.'’,-]{0,69}$/u.test(text)||deliveryAssent(text)||deliveryRejection(text))?await previousReply():'';
   const unresolvedTown=deliveryContext&&!deliveryContext.county&&deliveryContext.location!=='Delivery address pending'?deliveryContext.location:null;
@@ -634,7 +651,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const bareLocation=deliveryLocation(text,true);
   const countyUpdate=/^(?:add|set|change|update)(?: to)?(?: my)?(?: delivery)?(?: location| county)?(?: to)?\s+(.+?)(?: to my delivery location(?: for my order)?)?$/i.exec(text);
   const repeatedCounty=!!deliveryContext&&!!bareLocation&&!!knownCounty(bareLocation)&&counties.includes(knownCounty(bareLocation)!);
-  const awaitingCounty=lastForLocation===DELIVERY_QUESTION||lastForLocation.startsWith('I couldn’t identify that town')||lastForLocation.startsWith('Please confirm the town or area and its correct county')||lastForLocation.startsWith('Which county should I use for ')||lastForLocation.endsWith('Please also share your specific town or area and county.')||!!suggested||((lastForLocation.startsWith('Your order total is ')||lastForLocation==='Would you prefer store collection or delivery?')&&!!bareLocation);
+  const awaitingCounty=!!(deliveryContext?.awaitingLocationUntil&&deliveryContext.awaitingLocationUntil>Date.now())||lastForLocation===DELIVERY_QUESTION||lastForLocation.startsWith('I couldn’t identify that town')||lastForLocation.startsWith('Please confirm the town or area and its correct county')||lastForLocation.startsWith('Which county should I use for ')||lastForLocation.endsWith('Please also share your specific town or area and county.')||!!suggested||((lastForLocation.startsWith('Your order total is ')||lastForLocation==='Would you prefer store collection or delivery?')&&!!bareLocation);
   if(!visual&&!basketAction&&!requestedEdits&&unresolvedTown&&!confirmedCounty&&deliveryAssent(text)){
     // A missing, expired or superseded question is not consent to anything.
     return reply(pendingFresh?pendingCounty!.prompt:`Which county is ${safe(unresolvedTown)} in? I still have your delivery request. No payment has been requested.`);
@@ -652,6 +669,14 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   const method=!visual&&deliveryContext?.county?(deliveryMethod(text)||((combinedDeliveryPayment||deliveryCommand)&&!deliveryContext.method?'standard delivery':null)||(/^(?:i (?:prefer|want|choose|would like) )?delivery to /i.test(text)&&location&&location.toLowerCase()===deliveryContext.location.toLowerCase()?'standard delivery':null)):null;
   const referencedDelivery=!!location&&/^(?:i (?:want|need|would like)|nataka) (?:these|those|this|them|hizi|hizo)\b/i.test(text);
+  // A location enquiry before a cart exists is still a shopping stage. Store it
+  // before sending the question, rather than trying to recover model wording.
+  if(generalDeliveryEnquiry&&!location&&!method&&!basketAction&&!requestedEdits){
+    if(deliveryContext?.county){const fee=countyDeliveryFee((await getPublishedKnowledge()).delivery,deliveryContext.county);if(fee!==null)return reply(`Delivery to ${safe(deliveryContext.location)} (${deliveryContext.county} County) is ${money(fee)}. Would you like delivery for your items?`);}
+    deliveryContext={location:'Delivery address pending',county:'',awaitingLocationUntil:Date.now()+CHECKOUT_CONTEXT_MS};
+    await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
+    return reply(/\b(?:mnafanya|mnadeliver|mna|mnaleta|je)\b/i.test(originalText)?'Ndiyo, tunafanya delivery. Uko town gani?':'Yes, we deliver. Which town or area are you in?');
+  }
   if(deliveryCommand||location||method){
     let activeDeliveryCheckout=false;
     let checkoutReference:string|undefined;
@@ -682,7 +707,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     if(!(method&&cmd==='CHECKOUT')){
       if(!location){
-        if(!deliveryContext){deliveryContext={location:'Delivery address pending',county:''};await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,updated_at=now() WHERE wa_id=${waId}`;}
+        if(!deliveryContext){deliveryContext={location:'Delivery address pending',county:'',awaitingLocationUntil:Date.now()+CHECKOUT_CONTEXT_MS};await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,updated_at=now() WHERE wa_id=${waId}`;}
         return reply(DELIVERY_QUESTION);
       }
       const county=knownCounty(location);
@@ -703,7 +728,18 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const knowledge=await getPublishedKnowledge();
       const fee=countyDeliveryFee(knowledge.delivery,county);
       const rate=fee===null?'No fixed rate confirmed in our published delivery policy.':`Standard delivery — ${money(fee)}`;
-      if(referencedDelivery)await flagReview('Photo and delivery request');
+      // A text reference to the existing shortlist is not an unidentified photo.
+      const previousProducts=await readBrowse();
+      const pendingEnquiry=!!(Number(conversation[0]?.delivery_context?.awaitingLocationUntil)>Date.now());
+      if(!activeDeliveryCheckout&&fee!==null&&previousProducts.ids.length&&(pendingEnquiry||referencedDelivery||!!confirmedCounty)){
+        const snapshot=await catalogue();const items=previousProducts.ids.map(id=>snapshot.products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p);
+        if(snapshot.fresh&&items.length===previousProducts.ids.length){
+          const next=items.length===1?`How many ${safe(items[0].name)} would you like?`:`Which of these would you like delivered: ${items.map(p=>safe(p.name)).join(', ')}?`;
+          if(items.length===1)await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=${items[0].id},pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId}`;
+          return reply(`Delivery to ${safe(resolvedLocation)} (${county} County) is ${money(fee)}. ${next}`);
+        }
+      }
+      if(referencedDelivery&&!previousProducts.ids.length)await flagReview('Photo and delivery request');
       const specificLocation=!counties.some(c=>c.toLowerCase()===resolvedLocation.toLowerCase())||county==='Nairobi';
       // During an active checkout, a confirmed destination selects standard
       // delivery by default. Display the verified fee and combined total in the
@@ -888,7 +924,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     if(kind==='custom'){await flagReview('Customer needs assistance');return reply(`You mean ${safe(item.name)} — ${money(item.price)}. I can ask our team to confirm customization for this exact item. What design or change would you like?`);}
     if(kind==='options'){
-      const pending=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '15 minutes'`;
+      const pending=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '24 hours'`;
       if(pending[0]?.pending_variant_product_id===item.id&&options.length)return describe(item,options.filter(v=>(pending[0].pending_variant_ids as string[]||[]).includes(v.id)));
       if(item.variants&&!options.length)return reply(`${safe(item.name)} — ${money(item.price)}. I can’t confirm its options right now. Our team can check.`);
       await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=${item.id},pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId}`;
@@ -896,7 +932,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     if(kind==='purchase'){
       if(conversation[0]?.staff_review_reason==='Wholesale enquiry')return reply('Our team needs to confirm your wholesale rate first. No payment has been requested.');
-      const pending=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '15 minutes'`;
+      const pending=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '24 hours'`;
       if(pending[0]?.pending_variant_product_id===item.id&&options.length)return describe(item,options.filter(v=>(pending[0].pending_variant_ids as string[]||[]).includes(v.id)));
       await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=${item.id},pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId}`;
       return showProductPhotos(reply(`${safe(item.name)} — ${money(item.price)}.${options.length?' Available options:\n'+options.slice(0,8).map(v=>`${safe(v.label)} — ${money(v.price)}${offer(item,v.price,v.stockQuantity)}`).join('\n')+'\n':' '}How many would you like?`),item,options);
@@ -935,7 +971,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // DBK198: resolve a reply to the active variant question before any generic
   // search or model plan. Colour names are not independent products.
   if(!visual&&!basketAction){
-    const pendingRows=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '15 minutes'`;
+    const pendingRows=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '24 hours'`;
     const pending=pendingRows[0];
     if(pending&&fresh){
       const item=products.find(p=>p.id===pending.pending_variant_product_id),qty=Number(pending.pending_variant_quantity);
@@ -950,7 +986,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
           if(choice.variants.some(x=>x.variant.stockQuantity===null||x.variant.stockQuantity<x.quantity))return reply(`I can’t confirm enough stock of every selected option of ${safe(item.name)}. How many of each would you like? Nothing has been added.`);
           if(!bsuidOnly){const o=await productionCustomerOrder(waId);if(o&&['starting','prompt_sent','review_required'].includes(String(o.status)))return paymentStatus();}
           if(choice.variants.length===1){
-            const claimed=await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL WHERE wa_id=${waId} AND pending_variant_product_id=${item.id} AND pending_variant_quantity=${qty} AND pending_variant_ids=${JSON.stringify(ids)}::jsonb AND updated_at>now()-interval '15 minutes' RETURNING wa_id`;
+            const claimed=await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL WHERE wa_id=${waId} AND pending_variant_product_id=${item.id} AND pending_variant_quantity=${qty} AND pending_variant_ids=${JSON.stringify(ids)}::jsonb AND updated_at>now()-interval '24 hours' RETURNING wa_id`;
             if(!claimed.length)return reply('That option is no longer pending. Please choose the product again.');
             return addItem(item,qty,choice.variants[0].variant);
           }
@@ -965,7 +1001,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
           if(!bsuidOnly)await cancelProductionQuote(waId);
           // Consume the pending request and insert every line in one atomic statement.
           const added=await db`WITH wanted AS (SELECT * FROM jsonb_to_recordset(${JSON.stringify(lines.map(l=>({variantId:l.variantId,quantity:l.quantity})))}::jsonb) AS x("variantId" text,quantity int)), claimed AS (
-            UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL WHERE wa_id=${waId} AND pending_variant_product_id=${item.id} AND pending_variant_quantity=${qty} AND pending_variant_ids=${JSON.stringify(ids)}::jsonb AND updated_at>now()-interval '15 minutes' AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId} AND c.product_id=${item.id}) AND (SELECT count(*) FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId})+(SELECT count(*) FROM wanted)<=12 RETURNING wa_id
+            UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL WHERE wa_id=${waId} AND pending_variant_product_id=${item.id} AND pending_variant_quantity=${qty} AND pending_variant_ids=${JSON.stringify(ids)}::jsonb AND updated_at>now()-interval '24 hours' AND NOT EXISTS(SELECT 1 FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId} AND c.product_id=${item.id}) AND (SELECT count(*) FROM public.dbk36_wa_cart_items c WHERE c.wa_id=${waId})+(SELECT count(*) FROM wanted)<=12 RETURNING wa_id
           ), inserted AS (INSERT INTO public.dbk36_wa_cart_items(wa_id,product_id,variant_id,quantity) SELECT claimed.wa_id,${item.id},wanted."variantId",wanted.quantity FROM claimed CROSS JOIN wanted RETURNING variant_id) SELECT variant_id FROM inserted`.catch(()=>{console.warn('DBK198_VARIANT_CART_WRITE_UNCERTAIN');return [];});
           if(added.length!==lines.length)return reply('I couldn’t confirm the cart update. Please review your cart before trying again.');
           await clearPurchase();const updated=await cart(waId,products);
@@ -1043,6 +1079,19 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     return result;
   }
+  if(!visual&&quoted&&pointerOnly(originalText)){
+    if(quoted.role==='unknown'||!quoted.text)return reply('I can’t find the earlier message. Could you tell me which part you mean?');
+    const town=quoted.role==='customer'?deliveryLocation(quoted.text,true):null;
+    const county=town?knownCounty(town):undefined;
+    if(town&&county){const fee=countyDeliveryFee((await getPublishedKnowledge()).delivery,county);if(fee!==null)return reply(`Delivery to ${safe(town)} (${county} County) is ${money(fee)}. Would you like delivery there?`);}
+    const exact=exactCatalogueIdentity(cleanProductQuery(quoted.text),products);
+    if(fresh&&exact.length===1)return focusProduct(exact[0],'identify');
+    const previous=await readBrowse();const options=previous.ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p);
+    const plan=await planShopping(originalText,options,[],await previousReply(),fresh?products:[],[],contextualPilot,undefined,quoted);
+    if(plan&&['photo','price','details','search'].includes(plan.intent)&&!plan.proposal&&plan.query){const found=exactCatalogueIdentity(plan.query,products);if(fresh&&found.length===1&&exactCatalogueIdentity(cleanProductQuery(quoted.text),products).some(p=>p.id===found[0].id))return focusProduct(found[0],plan.intent==='price'?'price':'identify');}
+    if(plan?.intent==='clarify'&&safeLearningQuestion(plan.message))return reply(plan.message);
+    return reply('I see the earlier message. What would you like me to check about it?');
+  }
   // Visual suggestions are strictly read-only. Never pass model output or an
   // image caption through the normal cart or payment command parser.
   if(portraitQuery){
@@ -1069,7 +1118,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         const item=matches[0];const picked=resolvePhotoVariant(item,visual.imageUrl);
         if(picked&&kind==='purchase'){
           if(!fresh||picked.stockQuantity===null||picked.stockQuantity<=0){await flagReview('Stock verification');return reply('I can’t confirm stock of that exact option right now. Nothing has been added.');}
-          await show([item],false,{query:item.name.slice(0,150),category:null,seen:[item.id],asked:true,photo:true,visualSelection:{productId:item.id,variantId:picked.id,expiresAt:Date.now()+15*60*1000}});
+          await show([item],false,{query:item.name.slice(0,150),category:null,seen:[item.id],asked:true,photo:true,visualSelection:{productId:item.id,variantId:picked.id,expiresAt:Date.now()+CHECKOUT_CONTEXT_MS}});
           await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=${item.id},pending_purchase_stage='quantity',updated_at=now() WHERE wa_id=${waId}`;
           return reply(`${safe(item.name)} (${safe(picked.label)}) — ${money(picked.price)}. How many would you like?`);
         }
@@ -1197,14 +1246,14 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     return lines.join('\n');
   }
   // Reuse the existing shortlist JSON; no schema change. An ambiguous request
-  // expires after 15 minutes and cannot alter an active payment or infer consent.
+  // expires after 24 hours and cannot alter an active payment or infer consent.
   if(!visual){
     const qtyQuestion=referencedQuantityPrice(originalText);
     const pendingSelection=purchaseFollowup(text);
     const possiblySelecting=pendingSelection!==null||purchaseWords||/^SELECT \d{1,2}$|^ADD(?: |$)/.test(cmd);
     const prior=qtyQuestion!==null||possiblySelecting||/^[\p{L}\p{N} .'-]{4,100}$/u.test(originalText)?await readBrowse():null;
     const n=prior?.state?.naturalRequest;
-    const pending=n&&n.expiresAt>Date.now()&&n.expiresAt<=Date.now()+15*60*1000&&prior&&(prior.ids.length>1&&prior.ids.length<=4||prior.ids.length===1&&n.proposedId===prior.ids[0])?n:null;
+    const pending=n&&n.expiresAt>Date.now()&&n.expiresAt<=Date.now()+CHECKOUT_CONTEXT_MS&&prior&&(prior.ids.length>1&&prior.ids.length<=4||prior.ids.length===1&&n.proposedId===prior.ids[0])?n:null;
     const items=pending&&prior?prior.ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p):[];
     const proposed=pending?.proposedId?items.find(p=>p.id===pending.proposedId):undefined;
     const proposalText=proposed?`Would you like me to add ${pending!.quantity} × ${safe(proposed.name)}${pending!.colour?' ('+pending!.colour+')':''} to your cart?`:'';
@@ -1293,7 +1342,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const label=safe((colour?colour+' ':'')+query);
       if(matching.length>1){
         const shown=matching.slice(0,4);
-        await show(shown,false,{query,category:prior.state?.category==='flowers'?'flowers':null,seen:shown.map(p=>p.id),asked:true,photo:false,naturalRequest:{quantity:qty,colour,swahili,expiresAt:Date.now()+15*60*1000}},false,false,true);
+        await show(shown,false,{query,category:prior.state?.category==='flowers'?'flowers':null,seen:shown.map(p=>p.id),asked:true,photo:false,naturalRequest:{quantity:qty,colour,swahili,expiresAt:Date.now()+CHECKOUT_CONTEXT_MS}},false,false,true);
         return withPhotos(reply(swahili?`Sawa, unataka ${label} ${qty}. Unaprefer ${shown.map(p=>safe(p.name)).join(' ama ')}?`:`You'd like ${qty} ${label}. Which design: ${shown.map(p=>safe(p.name)).join(' or ')}?`),productPhotos(shown,productCaption));
       }
       await clearPending();await clearPurchase();await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;
@@ -1406,15 +1455,15 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const sent=await db`SELECT message_text,created_at FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 8`.catch(()=>[]);
       const dialogue=currentShoppingDialogue([...recent.map(r=>({role:'customer',text:String(r.message_text||''),at:String(r.created_at||'')})),...sent.map(r=>({role:'assistant',text:String(r.message_text||''),at:String(r.created_at||'')}))].filter(r=>r.text).sort((a,b)=>a.at.localeCompare(b.at)).map(({role,text})=>({role,text})));
       const options=previous.ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p&&browseInStock(p));
-      const state=dynamicPilot?{cart:(await cart(waId,products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingQuantity:previous.state?.naturalRequest?.quantity??null,pendingColour:previous.state?.naturalRequest?.colour??null}:undefined;
-      const plan=firstContextPlan=await planShopping(originalText,options,dialogue.filter(r=>r.role==='customer').map(r=>r.text),await previousReply(),products,dialogue,true,state);
+      const state=dynamicPilot?{cart:(await cart(waId,products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingQuantity:previous.state?.naturalRequest?.quantity??null,pendingColour:previous.state?.naturalRequest?.colour??null,...(deliveryContext?{delivery:{location:deliveryContext.location,county:deliveryContext.county,awaitingLocation:!!deliveryContext.awaitingLocationUntil}}:{})}:undefined;
+      const plan=firstContextPlan=await planShopping(originalText,options,dialogue.filter(r=>r.role==='customer').map(r=>r.text),await previousReply(),products,dialogue,true,state,quoted);
       if(plan?.proposal&&plan.intent==='details'&&!originalText.includes('?')&&conversation[0]?.staff_review_reason!=='Wholesale enquiry'){
         const {quantity,colour}=plan.proposal;
         const matches=namedOrderCandidates(plan.query,products).filter(p=>!colour||matchesColour(p.name,colour)||(p.variantOptions||[]).some(v=>matchesColour(v.label,colour)));
         if(matches.length===1){
           const item=matches[0];const inStock=item.variants?colourOptions(item,await variantOptions(item),colour).some(v=>v.stockQuantity!==null&&v.stockQuantity>=quantity):item.stockQuantity!==null&&item.stockQuantity>=quantity;
           if(!inStock)return reply(`I can’t confirm stock for ${quantity} × ${safe(item.name)}${colour?' ('+colour+')':''}. Nothing has been added.`);
-          const state:BrowseContext={query:plan.query,category:browseCategory(plan.query,products),seen:[item.id],asked:true,photo:false,naturalRequest:{quantity,colour,swahili:/\b(?:nataka|naomba|nipe|ninaomba|ningependa)\b/i.test(originalText),expiresAt:Date.now()+15*60*1000,proposedId:item.id}};
+          const state:BrowseContext={query:plan.query,category:browseCategory(plan.query,products),seen:[item.id],asked:true,photo:false,naturalRequest:{quantity,colour,swahili:/\b(?:nataka|naomba|nipe|ninaomba|ningependa)\b/i.test(originalText),expiresAt:Date.now()+CHECKOUT_CONTEXT_MS,proposedId:item.id}};
           await show([item],false,state,false,false,true);
           return showProductPhotos(reply(`Would you like me to add ${quantity} × ${safe(item.name)}${colour?' ('+colour+')':''} to your cart?`),item,item.variants?colourOptions(item,await variantOptions(item),colour).filter(v=>v.stockQuantity!==null&&v.stockQuantity>=quantity):[]);
         }
@@ -1465,7 +1514,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const shortlist=async()=>{const rows=await db`SELECT product_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND updated_at>now()-interval '24 hours'`;
     const ids=rows[0]?.product_ids;
     return Array.isArray(ids)?ids.map(id=>products.find(p=>p.id===id)) as Array<SaleItem|undefined>:[];};
-  const pendingRows=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '15 minutes'`;
+  const pendingRows=await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '24 hours'`;
   const pending=pendingRows[0];
   if(pending){
     const item=products.find(p=>p.id===pending.pending_variant_product_id);
@@ -1483,7 +1532,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const chosen=selectVariant(text,options);
       if(chosen){
         // Atomically consume the selection to avoid adding the same pending choice twice.
-        const claimed=await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL WHERE wa_id=${waId} AND pending_variant_product_id=${item.id} AND pending_variant_quantity=${qty} AND pending_variant_ids=${JSON.stringify(ids)}::jsonb AND updated_at>now()-interval '15 minutes' RETURNING wa_id`;
+        const claimed=await db`UPDATE public.dbk155_wa_shortlists SET pending_variant_product_id=NULL,pending_variant_quantity=NULL,pending_variant_ids=NULL WHERE wa_id=${waId} AND pending_variant_product_id=${item.id} AND pending_variant_quantity=${qty} AND pending_variant_ids=${JSON.stringify(ids)}::jsonb AND updated_at>now()-interval '24 hours' RETURNING wa_id`;
         if(!claimed.length)return reply('That option is no longer pending. Please choose the product again.');
         return addItem(item,qty,chosen);
       }
@@ -1509,7 +1558,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   const purchase=['PAY','CHECKOUT','CHECK OUT','PICKUP'].includes(cmd)?null:purchaseFollowup(text);
   if(purchase){
-    const rows=await db`SELECT pending_purchase_product_id,pending_purchase_stage FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_purchase_stage IS NOT NULL AND updated_at>now()-interval '15 minutes'`;
+    const rows=await db`SELECT pending_purchase_product_id,pending_purchase_stage FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_purchase_stage IS NOT NULL AND updated_at>now()-interval '24 hours'`;
     const state=rows[0];
     if(state){
       const item=products.find(p=>p.id===state.pending_purchase_product_id);
@@ -1527,7 +1576,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         if(options.length!==1||options[0]?.id!==item.id){await clearPurchase();return reply('Which product would you like?');}
         const selected=(await readBrowse()).state?.visualSelection;
         if(selected&&selected.productId===item.id){
-          if(selected.expiresAt<=Date.now()||selected.expiresAt>Date.now()+15*60*1000){await clearPurchase();return reply('That photo selection has expired. Please choose the product again. Nothing has been added.');}
+          if(selected.expiresAt<=Date.now()||selected.expiresAt>Date.now()+CHECKOUT_CONTEXT_MS){await clearPurchase();return reply('That photo selection has expired. Please choose the product again. Nothing has been added.');}
           if(conversation[0]?.staff_review_reason==='Wholesale enquiry')return reply('Our team needs to confirm your wholesale rate first. Nothing has been added.');
           if(!bsuidOnly){const o=await productionCustomerOrder(waId);if(o&&['starting','prompt_sent','review_required'].includes(String(o.status)))return paymentStatus();}
           const variant=(await variantOptions(item)).find(v=>v.id===selected.variantId);
@@ -1717,7 +1766,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const recent=local?[]:await db`SELECT message_text,created_at FROM public.dbk36_wa_messages WHERE wa_id=${waId} AND direction='in' AND status='done' AND created_at>now()-interval '24 hours' ORDER BY created_at DESC LIMIT 20`;
     const sent=local?[]:await db`SELECT message_text,created_at FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '24 hours' ORDER BY created_at DESC,request_id DESC LIMIT 20`.catch(()=>[]);
     const dialogue=currentShoppingDialogue([...recent.map(r=>({role:'customer',text:String(r.message_text||''),at:String(r.created_at||'')})),...sent.map(r=>({role:'assistant',text:String(r.message_text||''),at:String(r.created_at||'')}))].filter(r=>r.text).sort((a,b)=>a.at.localeCompare(b.at)).slice(-30).map(({role,text})=>({role,text})));
-    const plan=local||(firstContextPlan!==undefined?firstContextPlan:await planShopping(text,options,dialogue.filter(r=>r.role==='customer').map(r=>r.text),await previousReply(),fresh?products:[],dialogue,contextualPilot));
+    const plan=local||(firstContextPlan!==undefined?firstContextPlan:await planShopping(text,options,dialogue.filter(r=>r.role==='customer').map(r=>r.text),await previousReply(),fresh?products:[],dialogue,contextualPilot,{cart:(await cart(waId,products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingQuantity:null,pendingColour:null,...(deliveryContext?{delivery:{location:deliveryContext.location,county:deliveryContext.county,awaitingLocation:!!deliveryContext.awaitingLocationUntil}}:{})},quoted));
     if(plan?.intent==='search'){
       if(!plan.query)return reply('What kind of item are you looking for?');
       const candidate=groupedMatches(plan.query,products);
@@ -1749,6 +1798,11 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     // No arbitrary keyword search after a failed/ambiguous plan. Explicit search phrases may use a safe deterministic fallback.
     if(!plan&&/^(?:do you have|i(?:'m| am) looking for|show me|find|search for|nataka|mnazo)\b/i.test(text))return showSearch(directQuery||text);
     if(!plan&&aiMessageBlocked()){await flagReview('Customer needs assistance');return reply('I’m having trouble checking that right now. I’ve flagged your enquiry for our team so they can help you continue.');}
+    const last=await previousReply();
+    if(last==='What would you like to find? A product name or photo is enough.'||/^Are you asking about .+Tell me how many you want/.test(last)){
+      await flagReview('Customer needs assistance');
+      return reply('Sorry, I’m not getting that right. I’ve flagged this chat for our team to help without making you repeat yourself.');
+    }
     return reply(options.length===1?`Are you asking about ${safe(options[0].name)}? Tell me how many you want, or ask about a different product.`:'What would you like to find? A product name or photo is enough.');
   }
   return reply("What are you looking for? Send me a name or photo and I’ll help you find it.");

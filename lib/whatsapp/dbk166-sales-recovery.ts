@@ -79,7 +79,7 @@ const browseTypes: [string,RegExp][]=[
   ['decorative books',/\b(?:dummy|decorative|faux|fake|display|decor)\s+books?\b/i],
   ['mirrors',/\bmirrors?\b/i],['clocks',/\b(?:clocks?|wall watch(?:es)?)\b/i],
   ['planters',/\b(?:planters?|(?:plant|flower) pots?)\b/i],['curtains',/\bcurtains?\b/i],
-  ['rugs',/\b(?:rugs?|carpets?)\b/i],['baskets',/\bbaskets?\b/i],['lamps',/\blamps?\b/i],['lighting',/\b(?:lights?|lighting|bulbs?|mataa|taa)\b/i],
+  ['rugs',/\b(?:rugs?|carpets?)\b/i],['baskets',/\bbaskets?\b/i],['lamps',/\blamps?\b/i],['lighting',/\b(?:lights?|lighting|bulbs?|mataa|taa)\b/i],['humidifiers',/\bhumidifiers?\b/i],
   ['plants',/\b(?:artificial plants?|indoor plants?|plants?|artificial trees?|palm trees?|banana trees?|foliage)\b/i],['flowers',/\bflowers?\b/i],['frames',/\bframes?\b/i],['candles',/\bcandles?\b/i],
   ['trays',/\btrays?\b/i],['statues',/\b(?:statues?|figurines?)\b/i],['books',/\bbooks?\b/i]
 ];
@@ -87,6 +87,7 @@ export function browseCategory(query:string,products:SalesProduct[]=[]):string|n
   if(/\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i.test(query))return 'wrappers';
   if(/\blaminat(?:ed|ion|ing)\b/i.test(query))return 'laminated';
   const types=browseTypes.filter(([,pattern])=>pattern.test(query)).map(([name])=>name);
+  if(types.includes('humidifiers')){for(const type of ['lighting','lamps']){const i=types.indexOf(type);if(i>=0)types.splice(i,1);}}
   if(types.includes('decorative books')){const i=types.indexOf('books');if(i>=0)types.splice(i,1)};
   if(types.includes('planters')){for(const type of ['flowers','plants']){const i=types.indexOf(type);if(i>=0)types.splice(i,1);}}
   if(types.length===1)return types[0];
@@ -120,6 +121,7 @@ function categoryMatches(category:string,p:SalesProduct){
   // Specific product families must match the title, not broad wall-decor metadata.
   if(category==='photo mounting hooks')return /\b(?:photo|picture|portrait) mounting hooks?\b|\b(?:big|small) invisible hooks?\b/i.test(p.name);
   if(category==='flowers')return !/\b(?:vases?|wrappers?|wrapping|pots?|planters?|stands?|lights?|led|diffusers?|fragrance|perfume)\b/i.test(p.name)&&/\b(?:flowers?|blossoms?|roses?|tulips?|orchids?|delphinium|eucalyptus|peonies|hydrangeas?)\b/i.test(p.name);
+  if(category==='humidifiers')return /\bhumidifiers?\b/i.test(p.name);
   if(category==='lighting')return !/\b(?:humidifiers?|diffusers?|fragrance|perfume|batteries|chargers?)\b/i.test(p.name)&&/\b(?:lights?|lighting|lamps?|bulbs?|chandeliers?|lanterns?)\b/i.test(p.name);
   if(category==='wrappers')return /\b(?:wrappers?|wrapping papers?|gift wrap(?:ping)?)\b/i.test(p.name);
   if(category==='laminated')return /\blaminat(?:ed|ion|ing)\b/i.test(p.name);
