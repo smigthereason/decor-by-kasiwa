@@ -38,7 +38,7 @@ export function namedOrderCandidates(query: string, products: SalesProduct[]): S
   const exact=exactCatalogueIdentity(query,scoped);
   return exact.length?exact:relevantProducts(query, scoped, scoped.length);
 }
-export const CHECKOUT_CONTEXT_MS=24*60*60*1000;
+export const CHECKOUT_CONTEXT_MS=48*60*60*1000;
 export type CountyConfirmation={county:string;prompt:string;expiresAt:number;checkoutReference?:string};
 export type DeliveryContext = {location: string; county: string; method?: string; awaitingLocationUntil?:number; countyConfirmation?:CountyConfirmation};
 export function parseDeliveryContext(value: unknown): DeliveryContext | null {

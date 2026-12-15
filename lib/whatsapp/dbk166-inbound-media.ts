@@ -71,9 +71,9 @@ export type QuotedText={role:'customer'|'assistant'|'staff'|'unknown';text:strin
 export async function referencedText(wa:string,providerId:string):Promise<QuotedText|undefined>{
   if(!/^wamid\.[\w:=+/.-]{8,200}$/.test(providerId))return undefined;
   const sql=db();
-  const inbound=await sql`SELECT message_text FROM public.dbk36_wa_messages WHERE wa_id=${wa} AND provider_message_id=${providerId} AND direction='in' AND message_type='text' AND created_at>now()-interval '24 hours' LIMIT 1`;
+  const inbound=await sql`SELECT message_text FROM public.dbk36_wa_messages WHERE wa_id=${wa} AND provider_message_id=${providerId} AND direction='in' AND message_type='text' AND created_at>now()-interval '48 hours' LIMIT 1`;
   if(inbound[0])return {role:'customer',text:String(inbound[0].message_text||'').slice(0,500)};
-  const outbound=await sql`SELECT actor_id,message_text FROM public.dbk159_wa_outbound WHERE wa_id=${wa} AND provider_message_id=${providerId} AND image_url IS NULL AND status='accepted' AND created_at>now()-interval '24 hours' LIMIT 1`;
+  const outbound=await sql`SELECT actor_id,message_text FROM public.dbk159_wa_outbound WHERE wa_id=${wa} AND provider_message_id=${providerId} AND image_url IS NULL AND status='accepted' AND created_at>now()-interval '48 hours' LIMIT 1`;
   if(outbound[0])return {role:outbound[0].actor_id==='AI'?'assistant':'staff',text:String(outbound[0].message_text||'').slice(0,500)};
   return undefined;
 }
