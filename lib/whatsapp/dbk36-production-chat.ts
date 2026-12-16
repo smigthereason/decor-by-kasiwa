@@ -6,7 +6,7 @@ import {neon} from '@neondatabase/serverless';
 import {randomUUID} from 'node:crypto';
 import {getStoreProducts} from '@/sanity/lib/catalog';
 import {promotionCacheKey,configuredBulkPromotion} from '../dbk164-promotion-server';
-import {agentEnabled,planSalesAction,observedLocation,quotedCatalogueProduct,naturalPromptAssent,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,type AgentPlan} from './dbk204-sales-agent';
+import {agentEnabled,planSalesAction,agentVariantChoice,observedLocation,quotedCatalogueProduct,naturalPromptAssent,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,type AgentPlan} from './dbk204-sales-agent';
 import {whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice,type PriceableProduct} from '../product-pricing';
 import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
   confirmProductionPickup,cancelProductionQuote,reviewCustomerPayment,abandonUnidentifiedCheckout,abandonedCustomerPayment,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
@@ -192,26 +192,36 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     await db`UPDATE public.dbk36_wa_conversations SET mode='bot',updated_at=now() WHERE wa_id=${waId} AND staff_owner_id IS NULL`;
     return reply("Welcome back! What can I help you find today?");
   }
-  // DBK204: a single context-first action proposal for open-ended messages.
-  // Exact transactional commands remain on the original guarded path; the
-  // planner cannot issue PAY, mutate a cart, or authorise human takeover.
-  if(agent&&!visual&&!bsuidOnly&&!payerNumber(originalText)&&!alternatePayerRequest(originalText)&&!trustedProductSlug(originalText)&&!promptReceived(originalText)&&!(quoted&&pointerOnly(originalText))&&!paymentAssent(originalText)&&!naturalPromptAssent(originalText)&&!purchaseFollowup(originalText)&&!requestedEdits&&!cartIntent(originalText)&&!['HI','MENU','START','START SHOPPING','PAY','PAY_PHONE','PAY_OTHER_PHONE','CHECKOUT','CHECK OUT','PICKUP','PAYMENT STATUS','MY ORDERS','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART','CART'].includes(cmd)&&! /^(?:SEARCH |SELECT |ADD(?: |$))/.test(cmd)&&!wantsHuman(originalText)){
+  // DBK204B: interpret natural-language turns before legacy semantic routing.
+  // Exact operational commands, phone entry, explicit financial consent, media,
+  // and explicit human takeover remain deterministic safety/transport paths.
+  const directOperational=/^(?:HI|MENU|START|START SHOPPING|BOT|PAY|PAY_PHONE|PAY_OTHER_PHONE|CHECKOUT|CHECK OUT|PICKUP|PAYMENT STATUS|MY ORDERS|CANCEL PAYMENT|CANCEL CHECKOUT|CLEAR CART|CART|SEARCH .+|SELECT \d+|ADD(?: \d+)?)$/i.test(originalText);
+  const protectedTurn=!!visual||bsuidOnly||!!payerNumber(originalText)||!!trustedProductSlug(originalText)||directOperational||['PAY','PAY_PHONE','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART'].includes(cmd)||!!requestedEdits||!!cartIntent(originalText)||!!(quoted&&paymentAssent(originalText))||naturalPromptAssent(originalText)||alternatePayerRequest(originalText)||promptReceived(originalText)||wantsHuman(originalText);
+  if(agent&&!protectedTurn){
     try{
       const snap=await catalogue();const prior=await readBrowse();
       const options=prior.ids.map(id=>snap.products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p);
       const pending=(await db`SELECT pending_purchase_product_id,pending_purchase_stage FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_purchase_stage IS NOT NULL AND updated_at>now()-interval '48 hours'`)[0];
       const pv=(await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '48 hours'`)[0];
+      // Pending rows are authoritative even if a prior displayed shortlist is empty.
+      const activeProduct=snap.products.find(p=>p.id===(pv?.pending_variant_product_id||pending?.pending_purchase_product_id));
+      if(activeProduct&&!options.some(p=>p.id===activeProduct.id))options.unshift(activeProduct);
+      const currentVariants=activeProduct&&pv&&snap.fresh?await variantOptions(activeProduct):[];
+      const offered:SalesVariant[]=Array.isArray(pv?.pending_variant_ids)?pv.pending_variant_ids.map((id:unknown)=>currentVariants.find(v=>v.id===id)).filter((v:SalesVariant|undefined):v is SalesVariant=>!!v):[];
       const previous=(await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '48 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`)[0];
       const recent=await db`SELECT message_text,created_at FROM public.dbk36_wa_messages WHERE wa_id=${waId} AND direction='in' AND status='done' AND created_at>now()-interval '48 hours' ORDER BY created_at DESC LIMIT 20`;
       const sent=await db`SELECT message_text,created_at FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '48 hours' ORDER BY created_at DESC,request_id DESC LIMIT 20`;
       const dialogue=[...recent.map(r=>({role:'customer',text:String(r.message_text||''),at:String(r.created_at||'')})),...sent.map(r=>({role:'assistant',text:String(r.message_text||''),at:String(r.created_at||'')}))].sort((a,b)=>a.at.localeCompare(b.at)).slice(-20);
       const current=await productionCustomerOrder(waId);
-      agentPlan=await planSalesAction(originalText,{options:snap.fresh?options:[],cart:(await cart(waId,snap.products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingPurchase:pending?{productId:String(pending.pending_purchase_product_id),stage:String(pending.pending_purchase_stage)}:undefined,pendingVariant:pv?{productId:String(pv.pending_variant_product_id),quantity:Number(pv.pending_variant_quantity),labels:options.find(p=>p.id===pv.pending_variant_product_id)?.variantOptions?.filter(v=>Array.isArray(pv.pending_variant_ids)&&pv.pending_variant_ids.includes(v.id)).map(v=>v.label)||[]}:undefined,delivery:deliveryContext?{location:deliveryContext.location?'[saved location]':'',county:deliveryContext.county,awaiting:!!deliveryContext.awaitingLocationUntil}:undefined,payment:current?{status:String(current.status),fulfilment:String(current.fulfillment_mode||''),quoteValid:Date.parse(String(current.expires_at))>Date.now(),confirmed:fulfilmentConfirmed(current)}:undefined,previous:String(previous?.message_text||''),dialogue,quoted});
+      const guardedAssent=paymentAssent(originalText)&&!!current&&['quoted','starting','prompt_sent','review_required'].includes(String(current.status));
+      if(!guardedAssent)agentPlan=await planSalesAction(originalText,{options:snap.fresh?options:[],cart:(await cart(waId,snap.products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingPurchase:pending?{productId:String(pending.pending_purchase_product_id),stage:String(pending.pending_purchase_stage)}:undefined,pendingVariant:pv?{productId:String(pv.pending_variant_product_id),quantity:Number(pv.pending_variant_quantity),labels:offered.map(v=>v.label),options:offered.map(v=>({id:v.id,label:v.label,stock:v.stockQuantity}))}:undefined,shoppingContext:prior.state?{category:prior.state.category,query:prior.state.query,selectedVariantId:prior.state.visualSelection?.variantId}:undefined,delivery:deliveryContext?{location:deliveryContext.location?'[saved location]':'',county:deliveryContext.county,awaiting:!!deliveryContext.awaitingLocationUntil}:undefined,payment:current?{status:String(current.status),fulfilment:String(current.fulfillment_mode||''),quoteValid:Date.parse(String(current.expires_at))>Date.now(),confirmed:fulfilmentConfirmed(current)}:undefined,previous:String(previous?.message_text||''),dialogue,quoted});
+      console.info('DBK204B_ROUTE',{source:guardedAssent?'payment_guard':agentPlan?'openai':'safe_fallback',action:agentPlan?.action||(guardedAssent?'guarded_assent':'unavailable')});
       // The model's proposal may prepare a quote, never send a payment prompt.
       if(agentPlan?.action==='delivery'&&!quoted&&clearInstruction(originalText)){
         const found=observedLocation(originalText,agentPlan.location);if(found)text='delivery to '+found;else agentPlan=null;
       }else if(agentPlan?.action==='checkout'&&!quoted&&clearInstruction(originalText))cmd='CHECKOUT';
       else if(agentPlan?.action==='payment_status'&&!quoted)cmd='PAYMENT STATUS';
+      else if(agentPlan?.action==='payment_consent'&&!quoted&&clearInstruction(originalText)&&current?.status==='quoted')cmd='CHECKOUT';
       else if(agentPlan?.action==='cart_view')cmd='CART';
       else if(agentPlan?.action==='payer_choice'&&!quoted&&clearInstruction(originalText)&&!payerNumber(originalText))cmd='PAY_OTHER_PHONE';
     }catch{console.warn('DBK204_CONTEXT_UNAVAILABLE');}
@@ -274,10 +284,11 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   // A personal photo is an order asset, not a catalogue reference. Keep the
   // portrait intent in the existing conversation-scoped browse state.
-  const portraitSize=/^(?:(?:yes|ndio|ndiyo|sawa)\s+)?(?:(?:size|nataka|naomba|nipe)\s+)?(a\s*[0-6])(?:\s+(?:please|tafadhali))?[.!]*$/i.exec(text)?.[1]?.replace(/\s/g,'').toUpperCase();
+  let portraitSize=/^(?:(?:yes|ndio|ndiyo|sawa)\s+)?(?:(?:size|nataka|naomba|nipe)\s+)?(a\s*[0-6])(?:\s+(?:please|tafadhali))?[.!]*$/i.exec(text)?.[1]?.replace(/\s/g,'').toUpperCase();
+  if(!portraitSize&&agentPlan?.action==='portrait_size'&&clearInstruction(originalText)&&/^a[0-6]$/i.test(agentPlan.query)&&explicitPaperSizes(originalText).includes(agentPlan.query.toLowerCase()))portraitSize=agentPlan.query.toUpperCase();
   const portraitReplace=/\b(?:replace|change|swap)\b/i.test(text)&&/\b(?:photo|image|picture|this|another|one)\b/i.test(text);
   const portraitAnother=/^(?:and this one|this one too|this too|also this|another one|hii pia)[.!?]*$/i.test(text);
-  const portraitSizesQuestion=productSizeRequest(originalText)||/\b(?:which|what|available) sizes?\b|\bsizes? (?:available|do you have|ziko|gani)\b/i.test(originalText);
+  const portraitSizesQuestion=agentPlan?.action==='portrait_sizes'||productSizeRequest(originalText)||/\b(?:which|what|available) sizes?\b|\bsizes? (?:available|do you have|ziko|gani)\b/i.test(originalText);
   // Match the actual custom-portrait catalogue naming conventions. A paper size
   // alone is not proof of a personal portrait (exclude artwork and empty frames).
   const personalPortrait=(p:SaleItem)=>/\b(?:personal|board) portraits?\b/i.test(p.name)&&!/\b(?:art|frames?)\b/i.test(p.name)||/^(?:a\s*[0-6]\s+portraits?|portraits?\s+a\s*[0-6])$/i.test(p.name.trim());
@@ -316,7 +327,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     await flagReview('Wholesale group');
     return reply('Sawa 😊 I’ve flagged this chat for our sales team to help with the wholesalers group.');
   }
-  if(!visual&&frustratedAutomation(text)){
+  if(!visual&&frustratedAutomation(text)&&!agent){
     return reply('Yes, I’m Kasiwa, the automated shopping assistant. Sorry for the back and forth. Let me try a different approach. What have I missed?');
   }
   if(!visual&&conversation[0]?.staff_review_reason==='Wholesale group'&&/\b(?:yesterday|last week|jana|previously)\b/i.test(text)&&/\b(?:purchased|bought|visited|nilinunua)\b/i.test(text)&&!/[?]|\b(?:price|how much|order|want|need)\b/i.test(text))return reply('Thanks for letting us know. Our team can help with your group request.');
@@ -1041,7 +1052,13 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       if(item?.variants&&ids.length&&Number.isSafeInteger(qty)&&qty>=1&&qty<=20){
         const all=await variantOptions(item),options=ids.map(id=>all.find(v=>v.id===id)).filter((v):v is SalesVariant=>!!v);
         if(contextualRequest(text)?.intent==='photo'&&!contextualRequest(text)?.query&&options.length===ids.length)return showProductPhotos(reply(`${safe(item.name)} — here are the options for your ${qty} pieces. Which would you like?`),item,options,true);
-        const choice=options.length===ids.length?scopedVariantChoice(originalText,item,options,qty):null;
+        const literal=options.length===ids.length?scopedVariantChoice(originalText,item,options,qty):null;
+        const proposed=options.length===ids.length&&!quoted?agentVariantChoice(agentPlan,originalText,item,options,qty):null;
+        // A literal valid allocation is independently verified evidence. A model
+        // allocation may handle paraphrases, but never override contradictory evidence.
+        const choice=literal||proposed;
+        if(proposed&&!literal)console.info('DBK204B_ACTION_EXECUTION',{action:'variant_selection',source:'openai'});
+        if(agentPlan?.action==='variant_selection'&&!choice)return reply(`I still have ${qty} × ${safe(item.name)} selected. Please confirm how many of each available option you want. Nothing has changed.`);
         if(choice){
           if((!agent&&conversation[0]?.staff_review_reason==='Wholesale enquiry'))return reply('Our team needs to confirm your wholesale rate first. Nothing has been added.');
           if(choice.kind==='distribution')return reply(`For ${safe(item.name)}, you asked for ${qty} pieces. How many of each would you like: ${choice.variants.map(v=>safe(v.label)).join(' and ')}?`);
@@ -1140,6 +1157,46 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       return {...result,reply:result.reply.replace(/Would you like to order it\?|What do you think\?/, 'Which item would you like to choose first?')+(missing.length?'\nI haven’t confirmed a match for: '+missing.map(safe).join(', ')+'. If you have a photo or another name for those, send it here and I’ll check.':'')+(unavailable.length?'\n'+unavailable.map(p=>safe(p.name)+' — '+money(p.price)+' (availability not confirmed)').join('\n')+'\nI’ve asked our sales team to verify these items.':'')};
     }
     return result;
+  }
+  if(agent&&!visual&&fresh&&agentPlan&&!['PAY','PAY_PHONE','PAY_OTHER_PHONE','PICKUP','CHECKOUT','CHECK OUT','CART','PAYMENT STATUS','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART'].includes(cmd)&&!requestedEdits&&!basketAction){
+    const plan=agentPlan;
+    const prior=await readBrowse();
+    const pendingRows=(await db`SELECT pending_variant_product_id,pending_variant_quantity,pending_variant_ids FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_variant_product_id IS NOT NULL AND updated_at>now()-interval '48 hours'`)[0];
+    const purchase=(await db`SELECT pending_purchase_product_id,pending_purchase_stage FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND pending_purchase_stage IS NOT NULL AND updated_at>now()-interval '48 hours'`)[0];
+    const known=plan.productId?products.filter(p=>p.id===plan.productId&&(prior.ids.includes(p.id)||p.id===purchase?.pending_purchase_product_id||p.id===pendingRows?.pending_variant_product_id)):exactCatalogueIdentity(plan.query,products);
+    const item=known.length===1&&browseInStock(known[0])?known[0]:undefined;
+    const scoped=!!item&&(!pendingRows||pendingRows.pending_variant_product_id===item.id);
+    if(plan.action==='purchase_selection'&&scoped&&item&&prior.ids.includes(item.id)&&!prior.state?.naturalRequest&&!quoted&&clearInstruction(originalText)){
+      console.info('DBK204B_ACTION_EXECUTION',{action:plan.action,source:'openai'});return focusProduct(item,'purchase');
+    }
+    if(plan.action==='purchase_quantity'&&scoped&&item&&!pendingRows&&!quoted&&!prior.state?.naturalRequest&&purchase?.pending_purchase_product_id===item.id&&purchase.pending_purchase_stage==='quantity'&&prior.ids.length===1&&prior.ids[0]===item.id&&clearInstruction(originalText)&&!/\b(?:price|bei|cost|how much|stock|available|or|ama|instead|badala|delivery|deliver|pay|payment|remove|change|refund|can|could|would)\b/i.test(originalText)&&Number.isSafeInteger(plan.quantity)&&plan.quantity!>=1&&plan.quantity!<=20){
+      const literalQuantity=purchaseFollowup(originalText);
+      if(literalQuantity?.kind==='reject'||literalQuantity?.kind==='quantity'&&literalQuantity.quantity!==plan.quantity)return reply(`You were choosing ${safe(item.name)}. Please confirm the quantity. Nothing has changed.`);
+      const existing=await productionCustomerOrder(waId);if(existing&&['starting','prompt_sent','review_required'].includes(String(existing.status)))return paymentStatus();
+      const selected=prior.state?.visualSelection;
+      if(selected){if(selected.productId!==item.id||selected.expiresAt<=Date.now())return focusProduct(item,'purchase');const variant=(await variantOptions(item)).find(v=>v.id===selected.variantId);if(!variant||variant.stockQuantity===null||variant.stockQuantity<plan.quantity!)return reply(`I can’t confirm that quantity of ${safe(item.name)}. Nothing has changed.`);console.info('DBK204B_ACTION_EXECUTION',{action:plan.action,source:'openai'});return addItem(item,plan.quantity!,variant,true);}
+      console.info('DBK204B_ACTION_EXECUTION',{action:plan.action,source:'openai'});return completeNaturalSelection(item,plan.quantity!,null,false);
+    }
+    // Do not replace a pending product or multi-product draft with a read-only lookup.
+    if(['product','price','options','photo'].includes(plan.action)&&scoped&&item&&!portraitQuery&&!listPortraitSizes&&!prior.state?.naturalRequest&&!pendingRows&&!quoted&&!explicitQuantityRequest(originalText)&&!namedOrderRequest(text)&&!purchaseFollowup(originalText)){
+      console.info('DBK204B_ACTION_EXECUTION',{action:plan.action,source:'openai'});const result=await focusProduct(item,plan.action==='options'?'options':plan.action==='price'?'price':'identify');return plan.action==='photo'?showProductPhotos(result,item,item.variants?(await variantOptions(item)).filter(v=>v.stockQuantity!==null&&v.stockQuantity>0):[],true):result;
+    }
+    if(plan.action==='search'&&plan.query&&!pendingRows&&!purchase&&!prior.state?.naturalRequest&&!quoted&&!portraitQuery&&!listPortraitSizes&&!explicitQuantityRequest(originalText)&&!namedOrderRequest(text)&&!purchaseFollowup(originalText)&&groupedMatches(plan.query,products).items.length){
+      console.info('DBK204B_ACTION_EXECUTION',{action:'search',source:'openai'});return showSearch(plan.query);
+    }
+    if((plan.action==='resume'||plan.action==='clarify')&&!portraitQuery&&!listPortraitSizes&&!quoted&&!explicitQuantityRequest(originalText)&&!purchaseFollowup(originalText)){
+
+      const c=await cart(waId,products),o=await productionCustomerOrder(waId);
+      if(o&&['starting','prompt_sent','review_required'].includes(String(o.status)))return paymentStatus();
+      console.info('DBK204B_ACTION_EXECUTION',{action:plan.action,source:'openai'});
+      if(pendingRows){const selected=products.find(p=>p.id===pendingRows.pending_variant_product_id);if(selected)return reply(`I still have ${Number(pendingRows.pending_variant_quantity)} × ${safe(selected.name)} selected. Which options and quantities would you like?`);}
+      if(purchase){const selected=products.find(p=>p.id===purchase.pending_purchase_product_id);if(selected)return reply(`We were discussing ${safe(selected.name)}. ${purchase.pending_purchase_stage==='quantity'?'How many would you like?':'Would you like to order it?'}`);}
+      if(!pendingRows&&!purchase&&o?.status==='quoted'&&fulfilmentConfirmed(o)&&Date.parse(String(o.expires_at))>Date.now()&&(!deliveryContext||o.fulfillment_mode==='delivery'&&o.delivery_location===deliveryContext.location&&o.delivery_county===deliveryContext.county))return reply(paymentQuestion(o));
+      if(c.lines.length)return reply(cartSummary(c)+`\n${deliveryContext?.county?'Delivery is set to '+safe(deliveryContext.location)+'. ':''}Would you like to change anything or confirm your total?`);
+      if(prior.state?.category==='personal portraits')return reply('Your portrait request is still here. Which size would you like me to check?');
+      if(prior.ids.length===1){const selected=products.find(p=>p.id===prior.ids[0]);if(selected)return focusProduct(selected,'purchase');}
+      if(prior.ids.length)return reply('We were looking at '+prior.ids.map(id=>products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p).map(p=>safe(p.name)).join(', ')+'. Which would you prefer?');
+    }
   }
   if(trustedSlug){if(!fresh)await recoverCatalogue();const matches=products.filter(p=>p.slug===trustedSlug);if(fresh&&matches.length===1)return focusProduct(matches[0],'identify');return reply('I couldn’t verify that product link in the current catalogue. Could you share the product name?');}
   if(!visual&&quoted&&pointerOnly(originalText)){
@@ -1518,13 +1575,9 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(!vases.length||!grass.length)return {...result,reply:result.reply+'\nI still need to confirm '+(!vases.length?'the vase':'the pampas grass')+' before giving you a combined total.'};
     return {...result,reply:result.reply+'\nChoose a vase and pampas grass separately, and I can confirm the combined price. I haven’t added anything yet.'};
   }
-  if(agent&&!visual&&fresh&&agentPlan&&!quoted&&!explicitOrder&&!namedOrder&&!purchaseFollowup(originalText)&&!['PAY','PAY_PHONE','PAY_OTHER_PHONE','PICKUP','CHECKOUT','CHECK OUT','CART','PAYMENT STATUS','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART'].includes(cmd)){
-    if(['product','price','options','photo'].includes(agentPlan.action)){
-      const prior=await readBrowse();const candidates=agentPlan.productId?products.filter(p=>p.id===agentPlan!.productId&&prior.ids.includes(p.id)):exactCatalogueIdentity(agentPlan.query,products);
-      if(candidates.length===1&&browseInStock(candidates[0])){const item=candidates[0];const answer=await focusProduct(item,agentPlan.action==='options'?'options':agentPlan.action==='price'?'price':'identify');return agentPlan.action==='photo'?showProductPhotos(answer,item,item.variants?(await variantOptions(item)).filter(v=>v.stockQuantity!==null&&v.stockQuantity>0):[],true):answer;}
-    }
-    if(agentPlan.action==='search'&&agentPlan.query&&groupedMatches(agentPlan.query,products).items.length)return showSearch(agentPlan.query);
-  }
+  // An unresolved action is allowed to use the existing verified search path;
+  // supported product lookups and state recovery have already been routed above.
+  if(agent&&!visual&&fresh&&agentPlan?.action==='search'&&!quoted&&!explicitOrder&&!namedOrder&&!purchaseFollowup(originalText)&&!['PAY','PAY_PHONE','PAY_OTHER_PHONE','PICKUP','CHECKOUT','CHECK OUT','CART','PAYMENT STATUS','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART'].includes(cmd)&&agentPlan.query&&groupedMatches(agentPlan.query,products).items.length)return showSearch(agentPlan.query);
   let firstContextPlan:Awaited<ReturnType<typeof planShopping>>|undefined;
   // DBK197: context-aware planning precedes generic keyword browsing. Exact
   // catalogue, payment, delivery, image and cart state machines above remain authoritative.
@@ -1882,7 +1935,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     // No arbitrary keyword search after a failed/ambiguous plan. Explicit search phrases may use a safe deterministic fallback.
     if(!plan&&/^(?:do you have|i(?:'m| am) looking for|show me|find|search for|nataka|mnazo)\b/i.test(text))return showSearch(directQuery||text);
-    if(!plan&&aiMessageBlocked()){await flagReview('Customer needs assistance');return reply('I’m having trouble checking that right now. I’ve flagged your enquiry for our team so they can help you continue.');}
+    if(!plan&&aiMessageBlocked()&&!agent){await flagReview('Customer needs assistance');return reply('I’m having trouble checking that right now. I’ve flagged your enquiry for our team so they can help you continue.');}
     if(agent){const c=await cart(waId,products);if(c.lines.length){const o=bsuidOnly?null:await productionCustomerOrder(waId);if(o&&['starting','prompt_sent','review_required'].includes(String(o.status)))return paymentStatus();return reply(`I still have ${c.lines.map(l=>`${l.quantity} × ${safe(l.label)}`).join(' and ')} in your cart. ${deliveryContext?.county?`Delivery is currently set to ${safe(deliveryContext.location)}. `:''}Would you like to change anything or continue to payment?`);}if(options.length===1)return reply(`We were looking at ${safe(options[0].name)}. Would you like to order it or ask about an option?`);}
     const last=await previousReply();
     if(last==='What would you like to find? A product name or photo is enough.'||/^Are you asking about .+Tell me how many you want/.test(last)){
