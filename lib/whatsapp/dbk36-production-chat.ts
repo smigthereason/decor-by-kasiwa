@@ -195,7 +195,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // DBK204: a single context-first action proposal for open-ended messages.
   // Exact transactional commands remain on the original guarded path; the
   // planner cannot issue PAY, mutate a cart, or authorise human takeover.
-  if(agent&&!visual&&!bsuidOnly&&!trustedProductSlug(originalText)&&!promptReceived(originalText)&&!(quoted&&pointerOnly(originalText))&&!paymentAssent(originalText)&&!naturalPromptAssent(originalText)&&!purchaseFollowup(originalText)&&!requestedEdits&&!cartIntent(originalText)&&!['HI','MENU','START','START SHOPPING','PAY','PAY_PHONE','PAY_OTHER_PHONE','CHECKOUT','CHECK OUT','PICKUP','PAYMENT STATUS','MY ORDERS','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART','CART'].includes(cmd)&&! /^(?:SEARCH |SELECT |ADD(?: |$))/.test(cmd)&&!wantsHuman(originalText)){
+  if(agent&&!visual&&!bsuidOnly&&!payerNumber(originalText)&&!alternatePayerRequest(originalText)&&!trustedProductSlug(originalText)&&!promptReceived(originalText)&&!(quoted&&pointerOnly(originalText))&&!paymentAssent(originalText)&&!naturalPromptAssent(originalText)&&!purchaseFollowup(originalText)&&!requestedEdits&&!cartIntent(originalText)&&!['HI','MENU','START','START SHOPPING','PAY','PAY_PHONE','PAY_OTHER_PHONE','CHECKOUT','CHECK OUT','PICKUP','PAYMENT STATUS','MY ORDERS','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART','CART'].includes(cmd)&&! /^(?:SEARCH |SELECT |ADD(?: |$))/.test(cmd)&&!wantsHuman(originalText)){
     try{
       const snap=await catalogue();const prior=await readBrowse();
       const options=prior.ids.map(id=>snap.products.find(p=>p.id===id)).filter((p):p is SaleItem=>!!p);
@@ -277,8 +277,13 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const portraitSize=/^(?:(?:yes|ndio|ndiyo|sawa)\s+)?(?:(?:size|nataka|naomba|nipe)\s+)?(a\s*[0-6])(?:\s+(?:please|tafadhali))?[.!]*$/i.exec(text)?.[1]?.replace(/\s/g,'').toUpperCase();
   const portraitReplace=/\b(?:replace|change|swap)\b/i.test(text)&&/\b(?:photo|image|picture|this|another|one)\b/i.test(text);
   const portraitAnother=/^(?:and this one|this one too|this too|also this|another one|hii pia)[.!?]*$/i.test(text);
+  const portraitSizesQuestion=productSizeRequest(originalText)||/\b(?:which|what|available) sizes?\b|\bsizes? (?:available|do you have|ziko|gani)\b/i.test(originalText);
+  // Match the actual custom-portrait catalogue naming conventions. A paper size
+  // alone is not proof of a personal portrait (exclude artwork and empty frames).
+  const personalPortrait=(p:SaleItem)=>/\b(?:personal|board) portraits?\b/i.test(p.name)&&!/\b(?:art|frames?)\b/i.test(p.name)||/^(?:a\s*[0-6]\s+portraits?|portraits?\s+a\s*[0-6])$/i.test(p.name.trim());
   let portraitQuery:string|null=null;
-  if(visual?.documentType==='personal_photo'||!visual&&(portraitSize||portraitReplace||portraitAnother||/^(?:yes|ndio|ndiyo|sawa)[.!]*$/i.test(text))){
+  let listPortraitSizes=false;
+  if(visual?.documentType==='personal_photo'||!visual&&(portraitSize||portraitSizesQuestion||portraitReplace||portraitAnother||/^(?:yes|ndio|ndiyo|sawa)[.!]*$/i.test(text))){
     const rows=await db`SELECT product_ids,browse_context FROM public.dbk155_wa_shortlists WHERE wa_id=${waId} AND updated_at>now()-interval '48 hours'`;
     const state=parseBrowseContext(rows[0]?.browse_context);
     const recent=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '48 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`.catch(()=>[]);
@@ -288,6 +293,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       if(portraitReplace){await flagReview('Customer needs assistance');return reply('Sure, send the replacement photo. Our team will confirm which photo to use for your personal portrait. Your cart is unchanged.');}
       if(portraitAnother){return reply('Is this an additional personal portrait or a replacement for one of the photos? I’ll keep the current order unchanged until you confirm.');}
       if(portraitSize)portraitQuery=`${portraitSize} personal portraits`;
+      else if(portraitSizesQuestion)listPortraitSizes=true;
       else if(visual?.documentType==='personal_photo'){
         if(active){const size=state?.query?explicitPaperSizes(state.query)[0]?.toUpperCase():undefined;return reply(size?`Photo received for your ${size} personal portrait request. Is this an additional photo or a replacement?`:'Photo received for your personal portrait request. Would you like to use the same size or choose a different size?');}
         await db`DELETE FROM public.dbk155_wa_shortlists WHERE wa_id=${waId}`;
@@ -580,7 +586,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const paymentQuestion=(o:FulfilmentOrder)=>{
     const payer=String(o.payer_phone??waId);
     const prefix=o.fulfillment_mode==='delivery'?`Delivery confirmed for ${o.reference} to ${safe(String(o.delivery_location))}, ${safe(String(o.delivery_county))} County. Products: ${money(Number(o.amount_kes)-Number(o.delivery_fee_kes))}. Delivery: ${money(Number(o.delivery_fee_kes))}. Total: ${money(Number(o.amount_kes))}.`:`Collection confirmed for ${o.reference}.`;
-    if(agent)return `${prefix} Shall I send an M-Pesa payment prompt for ${money(Number(o.amount_kes))} to ${payer===waId?'your WhatsApp number':displayPayer(payer)}?${payer===waId?'':' Please ensure the phone owner agrees.'}`;
+    if(agent)return `${prefix} ${o.payer_phone&&payer===waId?'That is your WhatsApp number. ':''}Shall I send an M-Pesa payment prompt for ${money(Number(o.amount_kes))} to ${payer===waId?'your WhatsApp number':displayPayer(payer)}?${payer===waId?'':' Please ensure the phone owner agrees.'}`;
     return payer===waId
       ?`${prefix} Shall I send an M-PESA payment prompt for ${money(Number(o.amount_kes))} to your WhatsApp number? Say “send M-PESA prompt”${process.env.DBK178_ALTERNATE_PAYER_ENABLED==='YES'?' or “use another number”':''}.`
       :`${prefix} Shall I send an M-PESA payment prompt for ${money(Number(o.amount_kes))} to ${displayPayer(payer)}? Please ensure the phone owner agrees. Say “send M-PESA prompt” or “use another number”.`;
@@ -1153,12 +1159,19 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   // Visual suggestions are strictly read-only. Never pass model output or an
   // image caption through the normal cart or payment command parser.
+  if(listPortraitSizes){
+    const sized=(p:SaleItem)=>personalPortrait(p)&&explicitPaperSizes(p.name).length>0;
+    if(!fresh||!products.some(sized))await recoverCatalogue();
+    if(!fresh)return reply('I can’t refresh the portrait catalogue right now. Your photo is still in this chat. Please try again shortly.');
+    const available=products.filter(p=>sized(p)&&browseInStock(p)).sort((a,b)=>explicitPaperSizes(a.name)[0].localeCompare(explicitPaperSizes(b.name)[0]));
+    if(!available.length)return reply('I can’t confirm any portrait sizes in stock right now. Your photo is still in this chat.');
+    return show(available.slice(0,8),false,{query:'personal portraits',category:'personal portraits',seen:available.slice(0,8).map(p=>p.id),asked:false,photo:true});
+  }
   if(portraitQuery){
-    if(!fresh||!products.some(p=>/\bpersonal portraits?\b/i.test(p.name)&&explicitPaperSizes(p.name).includes(portraitSize!.toLowerCase())))await recoverCatalogue();
     const size=portraitSize!;
-    const scoped=products.filter(p=>explicitPaperSizes(p.name).includes(size.toLowerCase())&&/\bpersonal portraits?\b/i.test(p.name));
-    // Older catalogues can use Board Portrait for custom portraits, but never Art Portraits or empty frames.
-    const candidates=scoped.length?scoped:products.filter(p=>explicitPaperSizes(p.name).includes(size.toLowerCase())&&/\bboard portraits?\b/i.test(p.name));
+    const match=(p:SaleItem)=>personalPortrait(p)&&explicitPaperSizes(p.name).includes(size.toLowerCase());
+    if(!fresh||!products.some(match))await recoverCatalogue();
+    const candidates=products.filter(match);
     if(!fresh||!candidates.length){await flagReview('Stock verification');return reply(`I haven’t confirmed a ${size} personal portrait in the current catalogue. I’ve asked our team to check. Your photos are in this chat.`);}
     const available=candidates.filter(browseInStock);
     if(!available.length){await flagReview('Stock verification');return reply(`I found ${size} personal portraits, but I need our team to confirm availability.`);}

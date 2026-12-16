@@ -21,7 +21,7 @@ export function payerNumber(text:string):string|null{
   return /^254[17]\d{8}$/.test(n)?n:null;
 }
 export function alternatePayerRequest(text:string):boolean{
-  return !/\b(?:don't|dont|not|never|cancel)\b/i.test(text)&&/^(?:(?:i (?:want|would like|need) to |please )?(?:use|pay (?:with|using)|change to) )?(?:a |an )?(?:different|another|other|alternative)(?:\s+(?:m[ -]?pesa|payment|phone|mobile|whatsapp))*\s+number[.!?]?$/i.test(text.trim());
+  return !/\b(?:don't|dont|not|never|cancel)\b/i.test(text)&&/^(?:(?:(?:i (?:want|would like|need) to |please )?(?:use|pay (?:with|using)|change to)|(?:i am|i['’]m) using) )?(?:a |an )?(?:different|another|other|alternative)(?:\s+(?:m[ -]?pesa|payment|phone|mobile|whatsapp))*\s+number[.!?]?$/i.test(text.trim());
 }
 export const PAYER_INPUT='Sure! Enter the M-PESA number you want to use, e.g. 0712345678 or 0112345678. Make sure the phone owner is expecting the prompt.';
 // Exact digits are shown only to the originating private chat, not diagnostic logs.
