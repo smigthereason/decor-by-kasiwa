@@ -113,14 +113,23 @@ export function whatsappQuantityUnitPrice(product: PriceableProduct, quantity: n
     ? Math.min(sellingPrice, tier.wholesalePrice) : sellingPrice;
 }
 
+/** Wholesale qualification is per parent product, not per colour/size row. */
+export function wholesaleProductQuantities(lines: ReadonlyArray<{productId: string; quantity: number}>) {
+  const totals = new Map<string, number>();
+  for (const line of lines) {
+    if (!line.productId || !Number.isSafeInteger(line.quantity) || line.quantity <= 0) continue;
+    totals.set(line.productId, (totals.get(line.productId) ?? 0) + line.quantity);
+  }
+  return totals;
+}
+
 /** Resolve each product's current price at the exact quoted quantity before live stock validation. */
 export function whatsappQuoteCatalogue<T extends PriceableProduct & {id: string; variants?: Array<{id: string; price?: number}>}>(products: T[], lines: Array<{productId: string; variantId?: string; quantity: number}>): T[] {
-  const key = (productId: string, variantId = '') => JSON.stringify([productId, variantId]);
-  const quantities = new Map(lines.map(line => [key(line.productId, line.variantId), line.quantity]));
+  const quantities = wholesaleProductQuantities(lines);
   return whatsappPromotionCatalogue(products).map(product => ({...product,
-    price: whatsappQuantityUnitPrice(product, quantities.get(key(product.id)) ?? 0, Number(product.price || 0)),
+    price: whatsappQuantityUnitPrice(product, quantities.get(product.id) ?? 0, Number(product.price || 0)),
     variants: product.variants?.map(variant => ({...variant,
-      price: whatsappQuantityUnitPrice(product, quantities.get(key(product.id, variant.id)) ?? 0, variant.price ?? Number(product.price || 0))}))}));
+      price: whatsappQuantityUnitPrice(product, quantities.get(product.id) ?? 0, variant.price ?? Number(product.price || 0))}))}));
 }
 
 export function getPriceComparison(product: PriceableProduct, variantPrice?: number) {

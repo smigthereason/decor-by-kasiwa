@@ -1,7 +1,7 @@
 import 'server-only';
 import {createHmac} from 'node:crypto';
 import {neon} from '@neondatabase/serverless';
-import {ensureInboundImage,analyzeInboundImage,referencedVisual,referenceQuestion,referencedText} from './dbk166-inbound-media';
+import {ensureInboundImage,analyzeInboundImage,recentVisualContext,referencedVisual,referenceQuestion,referencedText} from './dbk166-inbound-media';
 import {withAiMessage} from './dbk202-ai-budget';
 import {handleProductionChat} from './dbk36-production-chat';
 const phone=/^254(?:7|1)\d{8}$/;
@@ -165,7 +165,7 @@ export async function processProductionWhatsAppQueue(limit=3){
         // Never interpret an image caption or vision output as payment consent.
         const image=m.message_type==='image'?await ensureInboundImage(id):null;
         const quoted=m.message_type!=='image'&&m.context_provider_id?await referencedText(wa,String(m.context_provider_id)):undefined;
-        const visual=m.message_type==='image'?{...await analyzeInboundImage(image,text),...(image?{image}:{})}:
+        const visual=m.message_type==='image'?{...await analyzeInboundImage(image,text,image?await recentVisualContext(wa,id):''),...(image?{image}:{})}:
           m.context_provider_id&&referenceQuestion(text)?(await referencedVisual(wa,String(m.context_provider_id))||(!quoted?{query:null,visionStatus:'unavailable' as const}:undefined)):undefined;
         if(await stillBot()){
           const answer=await handleProductionChat(wa,text,visual,quoted||(m.context_provider_id&&!visual?{role:'unknown',text:''}:undefined));

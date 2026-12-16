@@ -32,6 +32,27 @@ export function exactCatalogueIdentity(query:string,products:SalesProduct[]){
   const terms=words(query).filter(w=>!stop.has(w)).join(' ');
   return products.filter(p=>sku?p.sku?.toUpperCase()===sku:!!terms&&words(p.name).filter(w=>!stop.has(w)).join(' ')===terms);
 }
+// Read-only stock evidence must satisfy all named attributes on the same SKU.
+// No fuzzy/category substitutions, and zero or unknown quantities remain visible.
+export function stockCatalogueMatches(query:string,products:SalesProduct[]):Array<{product:SalesProduct;variant:SalesVariant|null;stock:number|null}>{
+  const sku=catalogueSku(query);
+  const terms=[...new Set(words(query).filter(w=>!stop.has(w)))];
+  if(!terms.length)return [];
+  const colours=new Set('white black cream beige brown grey gray gold golden silver red pink green blue yellow purple orange ivory violet maroon turquoise navy'.split(' '));
+  const requestedColours=terms.filter(w=>colours.has(w));
+  const matches=(name:string)=>terms.every(w=>words(name).includes(w));
+  return products.flatMap<{product:SalesProduct;variant:SalesVariant|null;stock:number|null}>(product=>{
+    const parentMatch=sku?product.sku?.toUpperCase()===sku:matches(product.name);
+    if(!product.variants)return parentMatch?[{product,variant:null as SalesVariant|null,stock:product.stockQuantity}]:[];
+    const options=product.variantOptions||[];
+    if(!options.length)return parentMatch?[{product,variant:null as SalesVariant|null,stock:null}]:[];
+    return options.filter(v=>{
+      if(sku)return parentMatch;
+      const explicitColours=words(v.label).filter(w=>colours.has(w));
+      return matches(product.name+' '+v.label)&&(!explicitColours.length||requestedColours.every(c=>explicitColours.includes(c)));
+    }).map(variant=>({product,variant,stock:variant.stockQuantity}));
+  });
+}
 export function relevantProducts(query:string,products:SalesProduct[],limit=3){
   const sku=catalogueSku(query);
   if(sku)return products.filter(p=>p.stockQuantity!==0&&p.sku?.toUpperCase()===sku).slice(0,limit);

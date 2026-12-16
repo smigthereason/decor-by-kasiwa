@@ -105,10 +105,25 @@ test('DBK183K V2 wholesale cache and live quote use the same tier without stacki
 });
 
 
-test('DBK183K V2 different variants cannot borrow each other’s wholesale quantity',()=>{
+test('DBK204H variants of the same product share the wholesale threshold',()=>{
  const p={id:'portrait',slug:'a4-portraits',price:250,variants:[{id:'personal',price:250,stockQuantity:20},{id:'art',price:250,stockQuantity:20}]};
- const lines=[{productId:p.id,variantId:'personal',quantity:1,subtotal:250},{productId:p.id,variantId:'art',quantity:5,subtotal:1000}];
+ const lines=[{productId:p.id,variantId:'personal',quantity:1,subtotal:200},{productId:p.id,variantId:'art',quantity:5,subtotal:1000}];
  const prices=whatsappQuoteCatalogue([p],lines);
- assert.deepEqual(prices[0].variants.map(v=>v.price),[250,200]);
- assert.equal(compareAuthoritativeQuote({reference:'DBKWA1234567',amountKes:1250,lines},prices,[p]),true);
+ assert.deepEqual(prices[0].variants.map(v=>v.price),[200,200]);
+ assert.equal(compareAuthoritativeQuote({reference:'DBKWA1234567',amountKes:1200,lines},prices,[p]),true);
+});
+
+test('DBK204H combined threshold inclusive, isolated by product, and preserves cheaper variant prices',()=>{
+ const p={id:'vase',price:1000,wholesalePrice:800,wholesaleMinQuantity:5,variants:[{id:'white',price:1000,stockQuantity:20},{id:'black',price:1000,stockQuantity:20}],stockQuantity:40};
+ const other={...p,id:'other'};
+ for(const [white,black,total] of [[2,2,4000],[3,2,4000],[4,4,6400],[5,4,7200]]){
+  const unit=white+black>=5?800:1000;
+  const lines=[{productId:p.id,variantId:'white',quantity:white,subtotal:white*unit},{productId:p.id,variantId:'black',quantity:black,subtotal:black*unit}];
+  const priced=whatsappQuoteCatalogue([p,other],[...lines,{productId:'other',variantId:'white',quantity:2}]);
+  assert.deepEqual(priced[0].variants.map(v=>v.price),[unit,unit]);assert.equal(priced[1].variants[0].price,1000);
+  assert.equal(compareAuthoritativeQuote({reference:'DBKWA1234567',amountKes:total,lines},priced,[p,other]),true);
+  assert.equal(compareAuthoritativeQuote({reference:'DBKWA1234567',amountKes:total+1,lines:[{...lines[0],subtotal:lines[0].subtotal+1},lines[1]]},priced,[p,other]),false);
+ }
+ const cheaper={...p,variants:[p.variants[0],{...p.variants[1],price:700}]};
+ assert.deepEqual(whatsappQuoteCatalogue([cheaper],[{productId:p.id,variantId:'white',quantity:3},{productId:p.id,variantId:'black',quantity:2}])[0].variants.map(v=>v.price),[800,700]);
 });

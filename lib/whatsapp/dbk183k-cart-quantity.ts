@@ -3,7 +3,7 @@ export type QuantityEdit={target:string;quantity:number;operation:'set'|'add'|'s
 const numbers:Record<string,number>={zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,moja:1,mbili:2,tatu:3,nne:4,tano:5,sita:6,saba:7,nane:8,tisa:9,kumi:10};
 const amount='(\\d{1,3}|'+Object.keys(numbers).join('|')+')';
 export function quantityEdits(raw:string):QuantityEdit[]|null{
-  const text=raw.toLowerCase().replace(/[’‘]/g,"'").replace(/[.!]+$/,'').trim();
+  const text=raw.toLowerCase().replace(/[’‘]/g,"'").replace(/[.!]+$/,'').trim().replace(/^(?:please )?(?:i (?:want|need|would like) to |i'd like to |nataka |naomba )(?=(?:add|remove|subtract|change|set|update|reduce|increase|ongeza|punguza)\b)/,'');
   if(!text||raw.includes('?')||/\b(?:not|don't|dont|if|how|price|cost|pay|payment|delivery|checkout|order|or)\b/.test(text))return null;
   const relative=new RegExp('^(?:(?:make it|change (?:it )?to|set (?:it )?to|reduce (?:it )?to|increase (?:it )?to) '+amount+'|(add|ongeza|remove|subtract|punguza) '+amount+' (?:more|fewer|less|of them))$').exec(text);
   if(relative)return [{target:'@single',quantity:numbers[relative[1]||relative[3]]??Number(relative[1]||relative[3]),operation:relative[2]?/^(add|ongeza)$/.test(relative[2])?'add':'subtract':'set'}];

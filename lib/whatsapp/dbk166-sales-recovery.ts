@@ -33,6 +33,21 @@ export function cleanProductQuery(query:string){
     .replace(/^(?:need|nataka|naomba|nitumie|nitumieni|tuma|nionyeshe|onyesha|mnazo|mko na|mna|mnapata|show me|send me|looking for|i need|i want|i would like)\s+/,'')
     .replace(/\b(?:will do|would do|works?) as (?:an? |the )?alternative\b/g,' ').replace(/\b(?:hizo|hizi|hiyo|hii|hio)\b/g,' ').replace(/[?!.]+$/,'').replace(/\s+/g,' ').trim();
 }
+// Extract the named target without discarding colour, size or design. Business
+// enquiries and deictic/quoted questions stay with their dedicated handlers.
+export function stockInquiryTarget(text:string):string|null{
+  if(/\b(?:delivery|deliver|shipping|payment|pay|mpesa|m-pesa|stk|refund|return|order status|cart|basket|checkout|wholesale|discount|price|cost|how much|bei|website|tovuti|shop location|opening hours|staff|human|team|not|don't|dont|except|instead|or|ama|and|na)\b/i.test(text))return null;
+  const t=text.trim().replace(/[.!?]+$/,'').replace(/\bstcok\b/gi,'stock').replace(/\s+/g,' ');
+  const match=/^(?:please )?(?:do you (?:have|stock|sell)|have you got|have you|are there|mko na|mna|mnazo)\s+(.+)$/i.exec(t)||/^(?:is|are)\s+(.+?)\s+(?:in stock|available)(?: (?:right now|currently|today))?$/i.exec(t)||/^(.+?)\s+(?:in stock|available|ziko stock|iko stock)$/i.exec(t);
+  if(!match)return null;
+  const q=cleanProductQuery(match[1].replace(/\s+(?:in stock|available|currently|right now|today|please|tafadhali|stock)\b/gi,' ').replace(/^(?:any|some|the)\s+/i,'').trim());
+  if(!q||q.length>150||/^(?:this|that|these|those|it|them|any|other|others|options?|colou?rs?|designs?|styles?|sizes?|anything|something|hii|hizi|hiyo|hizo|more)(?: ones?)?$/i.test(q)||/\b(?:another|other|more|options|colou?rs|designs|sizes|styles)\b/i.test(q))return null;
+  return q;
+}
+// Broaden only to the same named product family, not unrelated categories.
+export function stockAlternativeTarget(query:string){
+  return query.replace(/\b(?:white|black|cream|beige|brown|grey|gray|gold|golden|silver|red|pink|green|blue|yellow|purple|orange|ivory|violet|maroon|turquoise|navy)\b/gi,' ').replace(/\s+/g,' ').trim();
+}
 // Multi-product searches are read-only and bounded, never used to choose a cart item.
 export function shoppingGroups(query:string){
   return query.replace(/\b(vases?)\s+with\s+(?=(?:[a-z0-9]+\s+){0,3}pampas grass\b)/gi,'$1 and ').split(/\s+(?:and|na|pamoja na)\s+|\s*,\s*|\s*\n\s*/i).map(cleanProductQuery).filter(Boolean).slice(0,3);

@@ -23,6 +23,7 @@ function harness(extra=[],config={}){let catalogue=[...products,...extra];let sy
     if(q.includes('SET browse_context=')&&q.includes('IS NOT DISTINCT FROM')){if(config.multiConflict||JSON.stringify(shortlist)!==v[2]||(browseContext===null?null:JSON.stringify(browseContext))!==v[3])return [];browseContext=JSON.parse(v[0]);pending=null;pendingVariant=null;return [{wa_id:wa}];}
     if(q.includes('SELECT pending_variant_product_id'))return pendingVariant?[pendingVariant]:[];
     if(q.includes('SELECT pending_purchase_product_id'))return pending?[pending]:[];
+    if(q.includes('WITH dbk204f_wanted AS')){const lines=JSON.parse(v[0]),id=v[2];if(config.multiConflict||!pending||pending.pending_purchase_product_id!==id||pending.pending_purchase_stage!==v[3]||JSON.stringify(shortlist)!==v[4]||(browseContext===null?null:JSON.stringify(browseContext))!==v[5]||pendingVariant||['quoted','starting','prompt_sent','review_required'].includes(order?.status)||cartRows.some(r=>r.product_id===id)||cartRows.length+lines.length>12)return [];pending=null;cartRows.push(...lines.map(l=>({product_id:id,variant_id:l.variantId,quantity:l.quantity})));return lines.map(l=>({variant_id:l.variantId}));}
     if(q.includes('SET pending_purchase_product_id=NULL')){if(pending&&browseContext&&q.includes("browse_context-'visualSelection'"))delete browseContext.visualSelection;pending=null;return [];}
     if(q.includes('FROM pg_constraint'))return [{ready:!!config.variantAware}];
     if(q.includes('WITH expected AS')&&q.includes('removed AS (DELETE')){const expected=JSON.parse(v[0]),id=v[2],qty=v[3],target=v[6],actual=cartRows.filter(r=>r.product_id===id);if(config.correctionConflict||actual.length!==expected.length||!actual.every(r=>expected.some(e=>r.variant_id===e.variantId&&r.quantity===e.quantity))||!actual.some(r=>r.variant_id===target))return [];cartRows=cartRows.filter(r=>r.product_id!==id||r.variant_id===target);cartRows.find(r=>r.product_id===id&&r.variant_id===target).quantity=qty;return actual.map(r=>({variant_id:r.variant_id}));}
@@ -31,7 +32,7 @@ function harness(extra=[],config={}){let catalogue=[...products,...extra];let sy
     if(q.includes('SET pending_variant_product_id=')){pendingVariant={pending_variant_product_id:v[0],pending_variant_quantity:v[1],pending_variant_ids:JSON.parse(v[2])};return [];}
     if(q.includes("SET pending_purchase_stage='quantity'")){if(pending)pending.pending_purchase_stage='quantity';return [];}
     if(q.includes("SET pending_purchase_product_id=")&&q.includes("pending_purchase_stage='quantity'")){pending={pending_purchase_product_id:v[0],pending_purchase_stage:'quantity'};return [];}
-    if(q.includes("SET pending_purchase_product_id=")&&q.includes("pending_purchase_stage='offer'")){pending={pending_purchase_product_id:v[0],pending_purchase_stage:'offer'};return [];}
+    if(q.includes("SET pending_purchase_product_id=")&&q.includes("pending_purchase_stage='offer'")){if(q.includes('pending_purchase_stage IS NULL')&&(pending||pendingVariant))return [];pending={pending_purchase_product_id:v[0],pending_purchase_stage:'offer'};return [];}
     if(q.includes('INSERT INTO public.dbk155_wa_shortlists')){shortlist=JSON.parse(v[1]);browseContext=v[2]?JSON.parse(v[2]):null;return [];}
     if(q.includes('DELETE FROM public.dbk155_wa_shortlists')){if(q.includes('AND browse_context=')&&JSON.stringify(browseContext)!==v[1])return [];shortlist=[];browseContext=null;pending=null;pendingVariant=null;return [];}
     if(q.includes('SELECT product_ids'))return [{product_ids:shortlist,browse_context:browseContext}];
@@ -261,11 +262,11 @@ test('DBK183G mixed enquiry preserves available product and flags named unavaila
 
 test('DBK183H cart menu actions are contextual and never silently duplicate an item or send an STK',async()=>{
  const h=harness();await h.say('SEARCH glue sticks');await h.say('Add to cart');const added=await h.say('One');
- assert.match(added,/1\. Place my order/);assert.match(added,/2\. Show my cart/);assert.match(added,/3\. Remove an item/);assert.match(added,/4\. Add more/);assert.match(added,/5\. Checkout/);
- assert.match(await h.say('2'),/Current cart/);assert.equal(h.cart()[0].quantity,1);
- assert.match(await h.say('3'),/Which cart item/);assert.equal(h.cart().length,1);
+ assert.match(added,/1\. Place my order/);assert.match(added,/2\. Change quantities/);assert.match(added,/3\. Remove an item/);assert.match(added,/4\. Keep shopping/);assert.doesNotMatch(added,/5\. Checkout|Show my cart/);
+ assert.match(await h.say('2'),/Which cart item would you like to change/);assert.equal(h.cart()[0].quantity,1);
+ await h.say('show my cart');assert.match(await h.say('3'),/Which cart item/);assert.equal(h.cart().length,1);
  await h.say('show my cart');assert.match(await h.say('4'),/Your cart is unchanged/);assert.equal(h.cart()[0].quantity,1);
- await h.say('show my cart');assert.match(await h.say('5'),/Your order total/);assert.equal(h.stats().calls,0);
+ await h.say('show my cart');assert.match(await h.say('1'),/Your order total/);assert.equal(h.stats().calls,0);
 });
 test('DBK183H add to cart preserves old purchase phrase outside the cart menu',async()=>{
  const h=harness();await h.say('SEARCH glue sticks');await h.say('Add to cart');await h.say('One');assert.equal(h.cart()[0].quantity,1);
@@ -839,3 +840,115 @@ test('DBK204D staff mention is not an offer of human takeover; genuine offer sti
  const h=harness();h.setLast('Would you like to see the products our sales team recommends?');await h.say('Yes');assert.equal(h.stats().mode,'bot');
  h.setLast('Would you like me to connect you to our sales team?');const a=await h.answer('Yes');assert.equal(a.handover,true);assert.equal(h.stats().mode,'human');assert.equal(h.stats().calls,0);
 }));
+
+const dbk204eFern={id:'fern204e',name:'Fern Bonsai',slug:'fern-bonsai',price:1000,stockQuantity:8,variants:false,imageUrl:'https://cdn.sanity.io/images/project/production/fern.jpg',category:'Artificial plants'};
+const dbk204eSnake={id:'snake204e',name:'Snake Artificial Bonsai',slug:'snake-bonsai',price:450,stockQuantity:5,variants:false,imageUrl:'https://cdn.sanity.io/images/project/production/snake.jpg',category:'Artificial plants'};
+const dbk204eVase={id:'corn204e',name:'Long Corn Vase',slug:'long-corn-vase',price:350,stockQuantity:8,variants:false,imageUrl:'https://cdn.sanity.io/images/project/production/corn.jpg',category:'Vases'};
+const dbk204ePhoto={mime:'image/png',data:'fixture-visual-204e'};
+test('DBK204E readable label and context override generic or wrong inferred product; preserve existing quote',async()=>withAgent(async()=>{
+ const h=harness([dbk204eFern,dbk204eSnake]);h.setCart();await h.say('Place order');await h.say('Collect from store');const before={...h.order()},cart=JSON.stringify(h.cart());const a=await h.answer('Can I get this?',{query:'Snake Artificial Bonsai',visibleProductNames:['Fern Bonsai'],contextProductNames:['Fern Bonsai'],offerText:'Fern bonsai @1200',searchTerms:['artificial plants'],image:dbk204ePhoto});assert.match(a.reply,/Fern Bonsai.*KES 1,000/);assert.doesNotMatch(a.reply,/Snake Artificial|KES 1,200/);assert.equal(a.images[0].url,dbk204eFern.imageUrl);assert.deepEqual(h.order(),before);assert.equal(JSON.stringify(h.cart()),cart);assert.equal(h.stats().calls,0);assert.equal(h.stats().mode,'bot');
+}));
+test('DBK204E context-only evidence uses literal product identity across colourways',async()=>withAgent(async()=>{
+ for(const colour of ['red','brown','green']){const h=harness([dbk204eFern,dbk204eSnake]);const a=await h.answer('',{query:colour+' artificial plant',contextProductNames:['Fern Bonsai'],image:dbk204ePhoto});assert.match(a.reply,/Fern Bonsai.*KES 1,000/);assert.doesNotMatch(a.reply,/Snake Artificial/);assert.equal(h.stats().calls,0);}
+}));
+test('DBK204E secondary exact visual search phrase reaches comparison before generic category candidates',async()=>{
+ const extras=Array.from({length:15},(_,i)=>({id:'generic204e'+i,name:'A Decorative Vase '+i,slug:'generic-'+i,price:500,stockQuantity:3,variants:false,imageUrl:'https://cdn.sanity.io/images/project/production/generic-'+i+'.jpg',category:'Vases'}));const old=process.env.OPENAI_API_KEY,original=global.fetch;process.env.OPENAI_API_KEY='mock';let calls=0;try{global.fetch=async(_url,o)=>{calls++;const b=JSON.parse(o.body);const imgs=b.input[0].content.filter(x=>x.type==='input_image').slice(1);assert.ok(imgs.length<=12);const i=imgs.findIndex(x=>x.image_url.includes('corn.jpg'));assert.equal(i,0);return Response.json({output:[{content:[{type:'output_text',text:JSON.stringify({matches:[i+1]})}]}]});};const h=harness([...extras,dbk204eVase]);const a=await h.answer('',{query:'decorative vase',searchTerms:['long corn vase','ribbed tall vase'],image:dbk204ePhoto});assert.match(a.reply,/Long Corn Vase.*KES 350/);assert.doesNotMatch(a.reply,/A Decorative Vase/);assert.equal(a.images[0].url,dbk204eVase.imageUrl);assert.equal(calls,1);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}finally{global.fetch=original;if(old===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=old;}
+});
+test('DBK204E conflicting named evidence never silently chooses a product',async()=>withAgent(async()=>{
+ const h=harness([dbk204eFern,dbk204eSnake]);const a=await h.answer('',{query:'fern bonsai',visibleProductNames:['Fern Bonsai'],contextProductNames:['Snake Artificial Bonsai'],image:dbk204ePhoto});assert.match(a.reply,/more than one possible product name/);assert.match(a.reply,/Fern Bonsai/);assert.match(a.reply,/Snake Artificial Bonsai/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+}));
+test('DBK204E named product absent or out of stock is not represented as another product or charged',async()=>withAgent(async()=>{
+ const h=harness([dbk204eSnake]);const a=await h.say('',{query:'snake artificial bonsai',visibleProductNames:['Fern Bonsai'],image:dbk204ePhoto});assert.match(a,/couldn’t confirm the product name/);assert.match(a,/alternatives, not a confirmed match/);assert.equal(h.stats().calls,0);assert.equal(h.cart().length,0);const h2=harness([{...dbk204eFern,stockQuantity:0},dbk204eSnake]);const b=await h2.say('',{query:'snake artificial bonsai',visibleProductNames:['Fern Bonsai'],image:dbk204ePhoto});assert.match(b,/Fern Bonsai.*availability is not confirmed/);assert.doesNotMatch(b,/Snake Artificial/);assert.equal(h2.stats().calls,0);assert.equal(h2.cart().length,0);
+}));
+
+// DBK204F: an allocation can supply the total; the offered product stays scoped.
+const vase204F={id:'vase-204f',name:'Plastic clear Vase',slug:'plastic-clear-vase',price:1000,stockQuantity:30,variants:true,wholesalePrice:800,wholesaleMinQuantity:5,variantOptions:[{id:'white-204f',label:'White',price:1000,stockQuantity:15},{id:'black-204f',label:'Black',price:1000,stockQuantity:15}]};
+const stock204F=async(h,p=vase204F)=>h.say('Do you have these in stock?',undefined,{role:'assistant',text:`2. ${p.name} — KES ${p.price} (options available)\nhttps://decorbykasiwa.co.ke/shop/${p.slug}`});
+for(const message of ['3 black\n2 white','3 black, 2 white','Nataka 3 black na 2 white'])test('DBK204F direct allocation '+message.replace(/\n/g,' / ')+' infers the total without a prior quantity',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});assert.match(await stock204F(h),/Plastic clear Vase is in stock/);assert.match(await h.say(message),/added 5 × Plastic clear Vase/);assert.deepEqual(h.cart().map(r=>[r.variant_id,r.quantity]).sort(),[['black-204f',3],['white-204f',2]]);assert.equal(h.stats().calls,0);
+}));
+test('DBK204F model receives unknown total and verified options and routes semantic allocation',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true,agentPlan:(text,state)=>{if(text!=='A trio in ebony and a pair in ivory')return null;assert.equal(state.pendingVariant.quantity,null);assert.equal(state.pendingVariant.productId,vase204F.id);assert.deepEqual(state.pendingVariant.options.map(v=>v.id),['white-204f','black-204f']);return action204B('variant_selection',vase204F.id,'',0,[{variantId:'black-204f',quantity:3},{variantId:'white-204f',quantity:2}]);}});await stock204F(h);assert.match(await h.say('A trio in ebony and a pair in ivory'),/added 5 × Plastic clear Vase/);assert.equal(h.cart().length,2);assert.equal(h.stats().calls,0);
+}));
+test('DBK204F explicit quantities override a wrong model allocation or search',async()=>withAgent(async()=>{
+ for(const plan of [action204B('variant_selection',vase204F.id,'',0,[{variantId:'black-204f',quantity:7}]),action204B('search','','black cloth'),action204B('cart_view')]){const h=harness([vase204F],{variantAware:true,agentPlan:(text)=>text.includes('3 black')?plan:null});await stock204F(h);assert.match(await h.say('3 black\n2 white'),/added 5 × Plastic clear Vase/);assert.deepEqual(h.cart().map(r=>r.quantity).sort(),[2,3]);}
+}));
+test('DBK204F invalid, partial, ambiguous or over-limit allocation never adds or charges',async()=>withAgent(async()=>{
+ for(const message of ['3 black\n2 unknown','3 black and white','16 black, 5 white','0 black, 2 white','3 black and 2 white?']){const h=harness([vase204F],{variantAware:true,agentPlan:(text)=>text===message?action204B('variant_selection',vase204F.id,'',0,[{variantId:'black-204f',quantity:3}]):null});await stock204F(h);await h.say(message);assert.equal(h.cart().length,0,message);assert.equal(h.stats().calls,0,message);}
+}));
+test('DBK204F direct allocation preserves unrelated items and rejects replay, stale claim and active payment',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});h.setCart();await stock204F(h);assert.match(await h.say('3 black\n2 white'),/added 5 × Plastic clear Vase/);assert.equal(h.cart().length,3);await h.say('3 black\n2 white');assert.equal(h.cart().length,3);assert.equal(h.stats().calls,0);
+ const conflict=harness([vase204F],{variantAware:true,multiConflict:true});await stock204F(conflict);assert.match(await conflict.say('3 black\n2 white'),/couldn’t confirm the cart update/);assert.equal(conflict.cart().length,0);
+ const paying=harness([vase204F],{variantAware:true});paying.setCart();await stock204F(paying);paying.setOrder({status:'prompt_sent',reference:'DBKWA0000001',amount_kes:20});await paying.say('3 black\n2 white');assert.equal(paying.cart().length,1);assert.equal(paying.stats().calls,0);
+}));
+
+// DBK204G: transcript-derived end-to-end regressions, with mocked persistence and AI.
+test('DBK204G social exchange does not create a delivery address and answers AI identity honestly',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});await stock204F(h);await h.say('3 black\n2 white');
+ const before=JSON.stringify(h.cart());assert.match(await h.say('Uko aje?'),/Poa/);assert.match(await h.say('Niko fiti'),/Poa/);assert.equal(h.context(),null);assert.match(await h.say('Namaanisha\nNko poa\nKwani wewe ni ai?'),/AI shopping assistant/);assert.equal(JSON.stringify(h.cart()),before);assert.equal(h.stats().calls,0);
+}));
+test('DBK204G old false location is repaired; natural add updates the correct variant only',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});h.setCart([{product_id:vase204F.id,variant_id:'white-204f',quantity:3},{product_id:vase204F.id,variant_id:'black-204f',quantity:4}]);h.setContext({location:'fiti',county:''});
+ assert.match(await h.say('I want to edit some items on my cart'),/Which item/);assert.equal(h.context(),null);
+ assert.match(await h.say('I want to add one more white one'),/Updated your quantities/);assert.deepEqual(h.cart().map(r=>[r.variant_id,r.quantity]),[['white-204f',4],['black-204f',4]]);assert.equal(h.stats().calls,0);
+}));
+test('DBK204G an older unresolved delivery question cannot hijack a new product assent',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});h.setContext({location:'Exampletown',county:''});await stock204F(h);assert.doesNotMatch(await h.say('Yes'),/Which county is Exampletown/);assert.equal(h.context().county,'');assert.equal(h.stats().calls,0);
+ assert.match(await h.say('Exampletown is not my location'),/removed that unconfirmed location/);assert.equal(h.context(),null);
+}));
+test('DBK204G cart clear typo asks before deletion and ambiguous edits do not mutate',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});h.setCart([{product_id:vase204F.id,variant_id:'white-204f',quantity:3},{product_id:vase204F.id,variant_id:'black-204f',quantity:4}]);await h.say('I want to add one more vase');assert.deepEqual(h.cart().map(r=>r.quantity),[3,4]);assert.match(await h.say('Vlear cart'),/Do you want to clear all items/);assert.equal(h.cart().length,2);assert.match(await h.say('Yes'),/cleared your cart/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+}));
+test('DBK204G conversational quantity edit invalidates unpaid quote, protects pending payment and respects stock',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});h.setCart([{product_id:vase204F.id,variant_id:'white-204f',quantity:3}]);h.setOrder({status:'quoted',reference:'DBKWA1234567',amount_kes:3000});assert.match(await h.say('I would like to add one more white one'),/Updated your quantities/);assert.equal(h.order().status,'cancelled');assert.equal(h.cart()[0].quantity,4);await h.say('I want to add 20 more white ones');assert.equal(h.cart()[0].quantity,4);h.setOrder({status:'prompt_sent',reference:'DBKWA1234567',amount_kes:4000});await h.say('I want to add one more white one');assert.equal(h.cart()[0].quantity,4);assert.equal(h.stats().calls,0);
+}));
+test('DBK204G semantic social category uses OpenAI without falling into location or shopping',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{agentPlan:text=>text==='My day is going wonderfully'?action204B('social','','wellbeing'):null});h.setContext({location:'Kikuyu',county:'Kiambu'});assert.match(await h.say('My day is going wonderfully'),/Glad to hear/);assert.deepEqual(h.context(),{location:'Kikuyu',county:'Kiambu'});assert.equal(h.stats().calls,0);
+}));
+test('DBK204G cart view does not misreport unverified stored cart rows as empty',async()=>withAgent(async()=>{
+ const h=harness([],{agentPlan:t=>t==='Review my cart'?action204B('cart_view'):null});h.setCart([{product_id:'missing-catalogue-product',variant_id:'',quantity:1}]);assert.match(await h.say('Review my cart'),/need a stock or price check/);assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);
+}));
+test('DBK204G actual delivery enquiry still accepts an unknown town as the immediate response',async()=>withAgent(async()=>{
+ const h=harness([],{suggestedCounty:'Kiambu'});await h.say('Mnafanya delivery?');assert.match(await h.say('Exampletown'),/Exampletown is in Kiambu County/);assert.equal(h.context().location,'Exampletown');assert.equal(h.stats().calls,0);
+}));
+test('DBK204G OpenAI-led semantic cart edit proposes a verified change and requires fresh confirmation',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true,agentPlan:(t)=>t==='Bump the ivory ones up by a pair'?action204B('cart_add_quantity','','Plastic clear Vase (White)',2):null});h.setCart([{product_id:vase204F.id,variant_id:'white-204f',quantity:3},{product_id:vase204F.id,variant_id:'black-204f',quantity:4}]);
+ assert.match(await h.say('Bump the ivory ones up by a pair'),/Plastic clear Vase \(White\) from 3 to 5 pieces/);assert.deepEqual(h.cart().map(r=>r.quantity),[3,4]);assert.match(await h.say('Yes please'),/Updated your quantities/);assert.deepEqual(h.cart().map(r=>r.quantity),[5,4]);await h.say('Yes please');assert.deepEqual(h.cart().map(r=>r.quantity),[5,4]);assert.equal(h.stats().calls,0);
+}));
+test('DBK204G semantic cart edit rejects unknown targets and stale quantities without mutation',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true,agentPlan:(t)=>t==='Adjust the cream ones'?action204B('cart_add_quantity','','unknown line',2):t==='Bump the ivory ones up by a pair'?action204B('cart_add_quantity','','Plastic clear Vase (White)',2):null});h.setCart([{product_id:vase204F.id,variant_id:'white-204f',quantity:3}]);assert.match(await h.say('Adjust the cream ones'),/Which existing cart item/);assert.equal(h.cart()[0].quantity,3);await h.say('Bump the ivory ones up by a pair');h.setCart([{product_id:vase204F.id,variant_id:'white-204f',quantity:4}]);assert.match(await h.say('Yes'),/cart has changed/);assert.equal(h.cart()[0].quantity,4);assert.equal(h.stats().calls,0);
+}));
+
+// DBK204H: product-level wholesale and scoped cart navigation.
+test('DBK204H mixed variants reprice across edits, removals and checkout',async()=>withAgent(async()=>{
+ const h=harness([vase204F],{variantAware:true});await stock204F(h);
+ assert.match(await h.say('3 black\n2 white'),/Cart total: KES 4,000/);
+ assert.match(await h.say('change black to 4 and change white to 4'),/Cart total: KES 6,400/);
+ assert.match(await h.say('change white to 5'),/Cart total: KES 7,200/);
+ assert.match(await h.say('show my cart'),/Cart total: KES 7,200/);
+ assert.match(await h.say('1'),/Your order total is KES 7,200/);
+ assert.equal(h.order().amount_kes,7200);assert.equal(h.stats().calls,0);
+ assert.match(await h.say('change white to 1'),/Cart total: KES 4,000/);assert.equal(h.order().status,'cancelled');
+ assert.match(await h.say('change black to 3'),/Cart total: KES 4,000/);
+ assert.match(await h.say('remove white'),/Cart total: KES 3,000/);assert.equal(h.stats().calls,0);
+}));
+test('DBK204H all current cart choices bypass an incorrect model interpretation',async()=>withAgent(async()=>{
+ for(const [choice,pattern] of [['1',/Your order total/],['2',/Which cart item would you like to change/],['3',/Which cart item would you like to remove/],['4',/Your cart is unchanged/]]){
+  const h=harness([vase204F],{agentPlan:t=>/^\d$/.test(t)?action204B('search','','black cloth'):null});h.setCart([{product_id:vase204F.id,variant_id:'white-204f',quantity:4},{product_id:vase204F.id,variant_id:'black-204f',quantity:4}]);
+  const display=await h.say('show my cart');assert.doesNotMatch(display,/Show my cart|5\. Checkout/);assert.match(await h.say(choice),pattern,choice);assert.equal(h.stats().calls,0);assert.equal(h.cart().length,2);
+ }
+}));
+test('DBK204H previously displayed five-option menu keeps its original mapping and never charges',async()=>withAgent(async()=>{
+ const menu='Would you like to place your order? You can also change anything or keep shopping.\n\nJust tell me what you’d like to do.\n1. Place my order · 2. Show my cart\n3. Remove an item · 4. Add more\n5. Checkout';
+ for(const choice of ['1','5']){const h=harness([],{agentPlan:()=>action204B('search','','black cloth')});h.setCart();h.setLast(menu);assert.match(await h.say(choice),/Your order total/);assert.equal(h.stats().calls,0);}
+ const h=harness();h.setCart();h.setLast(menu);assert.match(await h.say('2'),/Current cart/);assert.equal(h.stats().calls,0);
+}));
+
+// DBK204H: direct stock answers must use actual product and variant evidence.
+const vines204H={id:'vines204h',name:'Coloured Vines',slug:'coloured-vines',price:150,stockQuantity:32,variants:true,variantOptions:[{id:'pink-vine',label:'Pink',price:150,stockQuantity:10},{id:'white-vine',label:'White',price:150,stockQuantity:12},{id:'purple-vine',label:'Purple',price:150,stockQuantity:0},{id:'blue-vine',label:'Blue',price:150,stockQuantity:10}]};
+test('DBK204H stock questions answer yes first, and list only matching available products',async()=>withAgent(async()=>{const h=harness([vines204H,{id:'sunvine',name:'Sunflower Vine',slug:'sunflower-vine',price:200,stockQuantity:8,variants:false},{id:'soldvine',name:'Sold Out Vine',slug:'sold-out-vine',price:100,stockQuantity:0,variants:false}]);const r=await h.say('Do you have vines in stcok?');assert.match(r,/^Yes, we do\./);assert.match(r,/Coloured Vines/);assert.match(r,/Sunflower Vine/);assert.doesNotMatch(r,/Sold Out Vine|Purple —/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}));
+test('DBK204H unavailable requested variant is answered before alternatives, preserving active quote and cart',async()=>withAgent(async()=>{const h=harness([vines204H],{variantAware:true});h.setCart();h.setOrder({reference:'DBKWA1234567',status:'quoted',amount_kes:20,expires_at:new Date(Date.now()+600000).toISOString()});const before=JSON.stringify(h.cart()),quote=structuredClone(h.order());const r=await h.say('Do you have purple vines');assert.match(r,/^No, we don’t have purple vines in stock right now\./);assert.match(r,/But we do have these options available/);assert.match(r,/Pink — KES 150/);assert.match(r,/White — KES 150/);assert.doesNotMatch(r,/Purple —|How many would you like/);assert.equal(JSON.stringify(h.cart()),before);assert.deepEqual(h.order(),quote);assert.equal(h.stats().calls,0);assert.equal(h.stats().mode,'bot');}));
+test('DBK204H available variant binds subsequent quantity to the actual variant',async()=>withAgent(async()=>{const h=harness([vines204H],{variantAware:true});const r=await h.say('Do you have blue vines?');assert.match(r,/^Yes, we do\./);assert.match(r,/Blue — KES 150/);assert.doesNotMatch(r,/Pink —|White —/);assert.equal(h.cart().length,0);const next=await h.say('2');assert.match(next,/added 2 × Coloured Vines \(Blue\)/);assert.deepEqual(h.cart().map(x=>[x.variant_id,x.quantity]),[['blue-vine',2]]);assert.equal(h.stats().calls,0);}));
+test('DBK204H unverified stock must not be represented as unavailable or in stock',async()=>withAgent(async()=>{const h=harness([{...vines204H,variantOptions:vines204H.variantOptions.map(v=>v.id==='purple-vine'?{...v,stockQuantity:null}:v)}]);const r=await h.say('Do you have purple vines?');assert.match(r,/^I can’t confirm stock for purple vines/);assert.match(r,/Pink — KES 150/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}));
+test('DBK204H unavailable size and other product types are verified, not substituted',async()=>withAgent(async()=>{const h=harness([{id:'stock-a2',name:'A2 Portrait',slug:'a2-portrait',price:500,stockQuantity:0,variants:false},{id:'stock-a3',name:'A3 Portrait',slug:'a3-portrait',price:300,stockQuantity:5,variants:false}]);assert.match(await h.say('Do you have A2 Portrait in stock?'),/^No, we don’t have a2 portrait/);const r=await h.say('Is A3 Portrait available?');assert.match(r,/^Yes, we do\./);assert.match(r,/A3 Portrait/);assert.doesNotMatch(r,/A2 Portrait/);assert.equal(h.stats().calls,0);}));
+test('DBK204H OpenAI stock intent handles natural paraphrase using the literal target',async()=>withAgent(async()=>{const h=harness([vines204H],{agentPlan:t=>t==='Can I still get purple vines?'?action204B('stock','','purple vines'):null});assert.match(await h.say('Can I still get purple vines?'),/^No, we don’t have purple vines/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);}));

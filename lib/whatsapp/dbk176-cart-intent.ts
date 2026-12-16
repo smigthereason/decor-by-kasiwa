@@ -19,7 +19,7 @@ export function cartIntent(text:string,previous=''):CartIntent|null{
 export function cartTarget(target:string,rows:{label:string;position:number}[]):number|null{
   const number=/^(?:item |number |option )?(\d{1,2})$/.exec(norm(target));
   if(number)return rows.find(r=>r.position===Number(number[1]))?.position??null;
-  const words=(s:string)=>s.toLowerCase().replace(/\bgluesticks?\b/g,'glue sticks').replace(/(\d)\s*(mm|cm)\b/g,'$1$2').replace(/[^a-z0-9.]+/g,' ').trim().split(/\s+/).filter(w=>!['the','a','an','my','item','product'].includes(w)).map(w=>w.endsWith('ies')?w.slice(0,-3)+'y':w.length>3&&w.endsWith('s')&&!w.endsWith('ss')?w.slice(0,-1):w);
+  const words=(s:string)=>s.toLowerCase().replace(/\bgluesticks?\b/g,'glue sticks').replace(/(\d)\s*(mm|cm)\b/g,'$1$2').replace(/[^a-z0-9.]+/g,' ').trim().split(/\s+/).filter(w=>!['the','a','an','my','item','product','one','ones'].includes(w)).map(w=>w.endsWith('ies')?w.slice(0,-3)+'y':w.length>3&&w.endsWith('s')&&!w.endsWith('ss')?w.slice(0,-1):w);
   const q=words(target);if(!q.length)return null;
   const matches=rows.filter(r=>{const names=words(r.label);return q.every(w=>names.includes(w));});
   return matches.length===1?matches[0].position:null;

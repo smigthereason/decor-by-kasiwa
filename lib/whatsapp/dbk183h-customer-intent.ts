@@ -1,6 +1,7 @@
 /** Explicit navigation aliases. Never translate a message into STK consent. */
 const LEGACY_CART_MENU='Would you like to place your order?\n\n1. Place my order — confirm your items and delivery or collection.\n2. Show my cart — review your items and total.\n3. Remove an item — choose the item to remove.\n4. Add more / continue shopping — find another product.\n5. Checkout — proceed to payment setup.\n\nReply with a menu number (1–5) or the option name. To remove a specific item, say “remove item 1”.';
-export const CART_MENU='Would you like to place your order? You can also change anything or keep shopping.\n\nJust tell me what you’d like to do.\n1. Place my order · 2. Show my cart\n3. Remove an item · 4. Add more\n5. Checkout';
+const PREVIOUS_CART_MENU='Would you like to place your order? You can also change anything or keep shopping.\n\nJust tell me what you’d like to do.\n1. Place my order · 2. Show my cart\n3. Remove an item · 4. Add more\n5. Checkout';
+export const CART_MENU='Would you like to place your order? You can also change anything or keep shopping.\n\nJust tell me what you’d like to do.\n1. Place my order · 2. Change quantities\n3. Remove an item · 4. Keep shopping';
 export const REMOVE_MENU='Which cart item would you like to remove? Reply “remove item 1” (replace 1 with its cart number), or “remove items 1 and 2”.';
 export function customerAlias(raw:string):string{
   const t=raw.trim().toLowerCase().replace(/[.!]+$/,'').replace(/\s+/g,' ');
@@ -32,11 +33,12 @@ export function cartMenuSelection(text:string,last:string):string|null{
     const selection=text.trim().replace(/[.!]+$/,'');
     if(/^\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|na)\s+|\s*&\s*)\d{1,2})*$/.test(selection))return 'remove item '+selection;
   }
-  if(![CART_MENU,LEGACY_CART_MENU].some(menu=>last.endsWith(menu)||last.includes(menu+'\n')))return null;
+  const isCurrent=last.endsWith(CART_MENU)||last.includes(CART_MENU+'\n');
+  if(!isCurrent&&![PREVIOUS_CART_MENU,LEGACY_CART_MENU].some(menu=>last.endsWith(menu)||last.includes(menu+'\n')))return null;
   if(/^add to cart[.!]?$/i.test(text.trim()))return 'continue shopping';
   const m=/^(?:menu\s+|option\s+)?([1-5])[.!]?$/.exec(text.trim().toLowerCase());
   if(!m)return null;
-  return ['place my order','show my cart','remove an item','continue shopping','checkout'][Number(m[1])-1];
+  return (isCurrent?['place my order','change quantities','remove an item','continue shopping']:['place my order','show my cart','remove an item','continue shopping','checkout'])[Number(m[1])-1]??null;
 }
 export function supportReference(text:string):string|null{
   const matches=[...new Set((text.match(/\b(?:DBK-COM-\d{1,12}-\d{4}|DBK64-\d{10,15}-[a-f0-9]{10})\b/gi)||[]).map(x=>x.toUpperCase()))];
