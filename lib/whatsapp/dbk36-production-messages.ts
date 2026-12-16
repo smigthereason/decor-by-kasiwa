@@ -37,6 +37,7 @@ async function recordPhoneEcho(sql:ReturnType<typeof db>,wa:string,id:string,tex
       WHERE NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE provider_message_id=${id})
       ON CONFLICT(request_id) DO NOTHING RETURNING request_id`
   ]);
+  if(results[4].length)console.info('DBK204D_HANDOVER',{reason:'phone_app_echo'});
   return {inserted:results[4].length,images:results[3].filter((r:Record<string,unknown>)=>r.message_type==='image').map((r:Record<string,unknown>)=>String(r.id))};
 }
 /** Only called by the HMAC-verified Worker after the Worker itself verifies Meta. */

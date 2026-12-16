@@ -811,3 +811,31 @@ test('DBK204C natural consent cannot charge an older, unrelated, expired, change
  }
  }finally{old===undefined?delete process.env.DBK178_ALTERNATE_PAYER_ENABLED:process.env.DBK178_ALTERNATE_PAYER_ENABLED=old;}
 })));
+
+// DBK204D: a quoted catalogue recommendation is an identity, not a new photo search.
+test('DBK204D compound stock and design question stays on quoted catalogue product, preserves cart and payer quote',async()=>withAgent(async()=>{
+ const hanging={id:'hanging',name:'Hanging plants',slug:'hanging-plants',price:500,stockQuantity:9,variants:true,imageUrl:'https://cdn.sanity.io/images/project/production/hanging.jpg',variantOptions:[{id:'green',label:'Green',price:500,stockQuantity:5},{id:'yellow',label:'Yellow',price:550,stockQuantity:4},{id:'red',label:'Red',price:500,stockQuantity:0}]};
+ const peony={id:'peony',name:'Peony Artificial Flowers',slug:'10-head-flowers',price:350,stockQuantity:10,variants:false};
+ const h=harness([hanging,peony]);h.setCart();await h.say('Place order');await h.say('Collect from store');const quote={...h.order()};await h.say('SEARCH Peony Artificial Flowers');
+ const before=JSON.stringify(h.cart());const result=await h.say('Do you have this in stock? And maybe different colors available na designs',{query:null,imageUrl:hanging.imageUrl,productSlug:hanging.slug});
+ assert.match(result,/Hanging plants is in stock/);assert.match(result,/Green — KES 500/);assert.match(result,/Yellow — KES 550/);assert.doesNotMatch(result,/Peony|Red —|team|match the photo/);assert.equal(JSON.stringify(h.cart()),before);assert.deepEqual(h.order(),quote);assert.equal(h.stats().mode,'bot');assert.equal(h.stats().calls,0);
+ const follow=await h.say('Yellow');assert.match(follow,/Hanging plants.*Yellow.*How many/);assert.equal(JSON.stringify(h.cart()),before);assert.equal(h.stats().calls,0);
+}));
+test('DBK204D quoted text catalogue link resolves stock even when latest shortlist is unrelated',async()=>withAgent(async()=>{
+ const h=harness([dbk198bMat]);await h.say('SEARCH glue sticks');const result=await h.say('Is it in stock? Any different designs?',undefined,{role:'assistant',text:'1. Bathroom Dot Mats — KES 700\nhttps://decorbykasiwa.co.ke/shop/bathroom-dot-mats'});assert.match(result,/Bathroom Dot Mats is in stock/);assert.match(result,/Pink/);assert.match(result,/Black/);assert.doesNotMatch(result,/Glue|team/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+}));
+test('DBK204D unavailable referenced product is not replaced by another recommendation',async()=>withAgent(async()=>{
+ const p={...dbk198bMat,stockQuantity:0,variantOptions:dbk198bMat.variantOptions.map(v=>({...v,stockQuantity:0}))};const h=harness([p]);const r=await h.say('Is this available?',{query:null,productSlug:p.slug});assert.match(r,/Bathroom Dot Mats.*out of stock/);assert.doesNotMatch(r,/team|alternatives/);assert.equal(h.review(),null);assert.equal(h.stats().mode,'bot');assert.equal(h.cart().length,0);
+}));
+test('DBK204D customer sending pictures pauses shopping progression without pausing the bot or changing payment',async()=>withAgent(async()=>{
+ const h=harness([],{agentPlan:()=>action204B('resume')});h.setCart();await h.say('Place order');await h.say('Collect from store');const before={...h.order()};const r=await h.say('Okay before that let me send you some pictures uniambie Kama mkonazo');assert.match(r,/send the photos/);assert.doesNotMatch(r,/Current cart|payment prompt|team/);assert.deepEqual(h.order(),before);assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);assert.equal(h.stats().mode,'bot');
+ const photo=await h.say('',{query:'donut vase'});assert.match(photo,/Donut Vase/);assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);
+}));
+test('DBK204D model may interpret an unseen request to wait for customer media but cannot initiate payment',async()=>withAgent(async()=>{
+ const h=harness([],{agentPlan:()=>action204B('await_photo')});h.setCart();const r=await h.say('I have some reference snaps coming your way first');assert.match(r,/send the photos/);assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);assert.equal(h.stats().mode,'bot');
+}));
+
+test('DBK204D staff mention is not an offer of human takeover; genuine offer still transfers',async()=>withAgent(async()=>{
+ const h=harness();h.setLast('Would you like to see the products our sales team recommends?');await h.say('Yes');assert.equal(h.stats().mode,'bot');
+ h.setLast('Would you like me to connect you to our sales team?');const a=await h.answer('Yes');assert.equal(a.handover,true);assert.equal(h.stats().mode,'human');assert.equal(h.stats().calls,0);
+}));

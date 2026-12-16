@@ -20,7 +20,7 @@ import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayP
 import {namedOrderRequest,namedOrderCandidates,parseDeliveryContext,deliveryMethod,CHECKOUT_CONTEXT_MS} from './dbk167-order-context';
 import {cartIntent,cartTarget,cartRemovalPositions,CART_CHOICE,paymentStatusIntent,glueSearchPage} from './dbk176-cart-intent';
 import {compareCataloguePhotos,type VisualLookup,type QuotedText} from './dbk166-inbound-media';
-import {wantsHuman,frustratedAutomation,wholesaleEnquiry,pointerOnly,NO_MATCH,previousMiss,cleanProductQuery,groupedMatches,visualCatalogueMatches,websiteRequest,wholesaleGroupRequest,reviewFollowup,browseCategory,browseCandidates,browseInStock,parseBrowseContext,moreProducts,browseFollowup,colourRequest,browseSearchText,browseWebsite,discoveryCandidates,sharedProductLink,linkAvailabilityFollowup,productOptionsRequest,productSizeRequest,productCustomizationRequest,explicitProductChoice,approvedSearchAlias,type BrowseContext} from './dbk166-sales-recovery';
+import {wantsHuman,referencedProductInquiry,awaitingCustomerPhoto,frustratedAutomation,wholesaleEnquiry,pointerOnly,NO_MATCH,previousMiss,cleanProductQuery,groupedMatches,visualCatalogueMatches,websiteRequest,wholesaleGroupRequest,reviewFollowup,browseCategory,browseCandidates,browseInStock,parseBrowseContext,moreProducts,browseFollowup,colourRequest,browseSearchText,browseWebsite,discoveryCandidates,sharedProductLink,linkAvailabilityFollowup,productOptionsRequest,productSizeRequest,productCustomizationRequest,explicitProductChoice,approvedSearchAlias,type BrowseContext} from './dbk166-sales-recovery';
 
 import {CART_MENU,REMOVE_MENU,customerAlias,cartMenuSelection,supportReference,existingOrderIntent,supportFollowup,personalHelp} from './dbk183h-customer-intent';
 import {deliveryPaymentsEnabled,fulfilmentConfirmed,type FulfilmentOrder} from './dbk183k-delivery';
@@ -180,6 +180,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     return reply('Checkout and M-PESA require phone verification. Reply STAFF and our team will assist you.');
   if(!visual&&(wantsHuman(text)||personalHelp(originalText)||/^(STAFF|HUMAN|HELP FROM STAFF)$/.test(cmd)||/^(?:CAN I|COULD I|MAY I|I WANT TO|I'D LIKE TO) (?:SPEAK|TALK) (?:TO|WITH) (?:A |THE )?(?:HUMAN|PERSON|STAFF|TEAM|SALES PERSON|AGENT|SOMEONE)$/.test(cmd))){
     const handed=await db`UPDATE public.dbk36_wa_conversations SET mode='human',updated_at=now() WHERE wa_id=${waId} AND mode='bot' AND staff_owner_id IS NULL RETURNING wa_id`;
+    if(handed.length===1)console.info('DBK204D_HANDOVER',{reason:'explicit_customer_request'});
     return {...reply('Of course. I’ve handed this chat to our sales team. They’ll reply when available.'),handover:handed.length===1};
   }
   const conversation=await db`SELECT mode,delivery_context,staff_review_reason FROM public.dbk36_wa_conversations WHERE wa_id=${waId}`;
@@ -192,6 +193,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     await db`UPDATE public.dbk36_wa_conversations SET mode='bot',updated_at=now() WHERE wa_id=${waId} AND staff_owner_id IS NULL`;
     return reply("Welcome back! What can I help you find today?");
   }
+  if(agent&&!visual&&!quoted&&awaitingCustomerPhoto(originalText)){console.info('DBK204D_PHOTO_WAIT',{source:'explicit_request'});return reply('Sure, send the photos and I’ll check which products we have.');}
   // DBK204B: interpret natural-language turns before legacy semantic routing.
   // Exact operational commands, phone entry, explicit financial consent, media,
   // and explicit human takeover remain deterministic safety/transport paths.
@@ -216,6 +218,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const guardedAssent=paymentAssent(originalText)&&!!current&&['quoted','starting','prompt_sent','review_required'].includes(String(current.status));
       if(!guardedAssent)agentPlan=await planSalesAction(originalText,{options:snap.fresh?options:[],cart:(await cart(waId,snap.products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingPurchase:pending?{productId:String(pending.pending_purchase_product_id),stage:String(pending.pending_purchase_stage)}:undefined,pendingVariant:pv?{productId:String(pv.pending_variant_product_id),quantity:Number(pv.pending_variant_quantity),labels:offered.map(v=>v.label),options:offered.map(v=>({id:v.id,label:v.label,stock:v.stockQuantity}))}:undefined,shoppingContext:prior.state?{category:prior.state.category,query:prior.state.query,selectedVariantId:prior.state.visualSelection?.variantId}:undefined,delivery:deliveryContext?{location:deliveryContext.location?'[saved location]':'',county:deliveryContext.county,awaiting:!!deliveryContext.awaitingLocationUntil}:undefined,payment:current?{status:String(current.status),fulfilment:String(current.fulfillment_mode||''),quoteValid:Date.parse(String(current.expires_at))>Date.now(),confirmed:fulfilmentConfirmed(current)}:undefined,previous:String(previous?.message_text||''),dialogue,quoted});
       console.info('DBK204B_ROUTE',{source:guardedAssent?'payment_guard':agentPlan?'openai':'safe_fallback',action:agentPlan?.action||(guardedAssent?'guarded_assent':'unavailable')});
+      if(agentPlan?.action==='await_photo'&&!quoted&&!/\b(?:pay|mpesa|m-pesa|stk|cancel|remove|refund|don't|do not|dont|send me|send us)\b/i.test(originalText)){console.info('DBK204D_PHOTO_WAIT',{source:'openai'});return reply('Sure, send the photos and I’ll check which products we have.');}
       // The model's proposal may prepare a quote, never send a payment prompt.
       if(agentPlan?.action==='delivery'&&!quoted&&clearInstruction(originalText)){
         const found=observedLocation(originalText,agentPlan.location);if(found)text='delivery to '+found;else agentPlan=null;
@@ -371,7 +374,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     try{const rows=await db`SELECT message_text FROM public.dbk159_wa_outbound WHERE wa_id=${waId} AND actor_id='AI' AND status='accepted' AND image_url IS NULL AND created_at>now()-interval '48 hours' ORDER BY created_at DESC,request_id DESC LIMIT 1`;
       return cachedContextReply=String(rows[0]?.message_text||'');}catch{return cachedContextReply='';}
   };
-  if(agent&&!visual&&!quoted&&paymentAssent(originalText)&&/\b(?:would you like|ungependa|unataka)\b.{0,120}\b(?:human|staff|sales team|timu|mtu)\b.{0,100}\?$/i.test(await previousReply())){const handed=await db`UPDATE public.dbk36_wa_conversations SET mode='human',updated_at=now() WHERE wa_id=${waId} AND mode='bot' AND staff_owner_id IS NULL RETURNING wa_id`;return {...reply('Of course. I’ve handed this chat to our sales team.'),handover:handed.length===1};}
+  if(agent&&!visual&&!quoted&&paymentAssent(originalText)&&/\b(?:would you like (?:me to (?:connect|transfer|refer|hand (?:this chat |you )?over) (?:you |this chat )?(?:to |with )?|to (?:talk|speak|chat) (?:to|with) |(?:some )?help from |)(?:a |the |our )?(?:human(?: agent| being| assistance)?|staff(?: member)?|sales team|real person)(?: to (?:help|assist) you)?|(?:ungependa|unataka) (?:kuongea na|nikuunganishe na) (?:mtu|mhudumu|timu))\s*\?$/i.test(await previousReply())){const handed=await db`UPDATE public.dbk36_wa_conversations SET mode='human',updated_at=now() WHERE wa_id=${waId} AND mode='bot' AND staff_owner_id IS NULL RETURNING wa_id`;if(handed.length===1)console.info('DBK204D_HANDOVER',{reason:'accepted_human_offer'});return {...reply('Of course. I’ve handed this chat to our sales team.'),handover:handed.length===1};}
   if(!visual&&unidentifiedSocialProduct(originalText)&&!supportReference(text)){
     const guidance=await getLearnedGuidance();
     const photoFirst=guidance.some(g=>g.cue==='photo');
@@ -1168,6 +1171,33 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     return result;
   }
+  // Product-reference enquiries update browsing focus, but do not change the
+  // cart, delivery or payment quote. Use verified catalogue
+  // identity, never the most recently recognised image or a guessed alternative.
+  async function answerReferencedStock(item:SaleItem,referencedVariantId?:string):Promise<Answer>{
+    if(!fresh){await recoverCatalogue();const updated=products.find(p=>p.id===item.id);if(!fresh||!updated)return reply('I can’t confirm current stock for that item right now. Please try again shortly.');item=updated;}
+    const variants=item.variants?await variantOptions(item):[];
+    const available=variants.filter(v=>v.stockQuantity!==null&&v.stockQuantity>0);
+    const confirmed=item.variants?available.length>0:item.stockQuantity!==null&&item.stockQuantity>0;
+    const soldOut=item.variants?variants.length>0&&variants.every(v=>v.stockQuantity===0):item.stockQuantity===0;
+    console.info('DBK204D_REFERENCED_STOCK',{result:confirmed?'available':soldOut?'out_of_stock':'unverified'});
+    if(!confirmed)return reply(`${safe(item.name)} ${soldOut?'is currently showing as out of stock.':'— I can’t confirm current stock right now.'}`);
+    const selected=referencedVariantId?variants.find(v=>v.id===referencedVariantId):undefined;
+    const prior=await readBrowse();
+    // Bind the next colour/quantity answer to this exact product, not an
+    // unrelated earlier shortlist. Existing selection for this item is retained.
+    if(prior.ids.length!==1||prior.ids[0]!==item.id)await show([item]);
+    const detail=available.length?' Available options:\n'+available.slice(0,8).map(v=>`${safe(v.label)} — ${money(v.price)}`).join('\n')+(available.length>8?'\nThere are more options; tell me what design you prefer.':''):item.variants?'':' — '+money(item.price)+'. No separate variants are listed.';
+    const stockText=selected?`${safe(item.name)} (${safe(selected.label)}) ${selected.stockQuantity===null?'— I can’t confirm stock of this exact option.':selected.stockQuantity>0?'is in stock.':'is currently showing as out of stock.'}`:`Yes, ${safe(item.name)} is in stock.`;
+    return reply(`${stockText}${detail}${available.length?'\nWhich option do you like?':''}`);
+  }
+  if(agent&&!visual&&quoted?.role==='assistant'&&referencedProductInquiry(originalText)){
+    const slug=trustedProductSlug(quoted.text);
+    const resolve=()=>slug?products.filter(p=>p.slug===slug):products.filter(p=>p.id===quotedCatalogueProduct(quoted.text,products)?.id);
+    let matches=resolve();if(!fresh||!matches.length){await recoverCatalogue();matches=resolve();}
+    if(matches.length===1)return answerReferencedStock(matches[0]);
+    return reply('Which exact product in that message should I check?');
+  }
   if(agent&&!visual&&fresh&&agentPlan&&!['PAY','PAY_PHONE','PAY_OTHER_PHONE','PICKUP','CHECKOUT','CHECK OUT','CART','PAYMENT STATUS','CANCEL PAYMENT','CANCEL CHECKOUT','CLEAR CART'].includes(cmd)&&!requestedEdits&&!basketAction){
     const plan=agentPlan;
     const prior=await readBrowse();
@@ -1255,6 +1285,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const kind=productSizeRequest(text)?'size':productOptionsRequest(text)?'options':productCustomizationRequest(text)?'custom':explicitProductChoice(text)||/^(?:yes (?:this|that)(?: one)?|yes|ndio|hio ndio|hiyo ndio|hii ndio|nataka (?:hii|hiyo|hio)|this one|that one)[.!?]*$/i.test(text.trim())?'purchase':null;
       if(matches.length===1){
         const item=matches[0];const picked=resolvePhotoVariant(item,visual.imageUrl);
+        if(agent&&referencedProductInquiry(originalText))return answerReferencedStock(item,picked?.id);
         if(picked&&kind==='purchase'){
           if(!fresh||picked.stockQuantity===null||picked.stockQuantity<=0){await flagReview('Stock verification');return reply('I can’t confirm stock of that exact option right now. Nothing has been added.');}
           await show([item],false,{query:item.name.slice(0,150),category:null,seen:[item.id],asked:true,photo:true,visualSelection:{productId:item.id,variantId:picked.id,expiresAt:Date.now()+CHECKOUT_CONTEXT_MS}});
@@ -1265,6 +1296,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         if(kind)return focusProduct(item,kind);
       }
       if(kind)return reply('Which exact product do you mean? Please send its name so I can confirm it. Nothing has been added.');
+      if(agent&&matches.length===1)return reply(`You’re referring to ${safe(matches[0].name)}. What would you like to know about it?`);
       if(visual.productSlug&&matches.length===1)return show(matches);
     }
     const previous=await readBrowse();

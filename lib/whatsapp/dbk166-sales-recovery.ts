@@ -6,6 +6,20 @@ export function wantsHuman(text:string){
   if(/\b(?:don't|dont|do not|no need to|not looking to)\b.{0,35}\b(?:talk|speak|chat|human|staff)\b/.test(t))return false;
   return /\b(?:waulize|uliza|waambie)\s+(?:wenye duka|watu wa duka|staff|wahudumu)\b/i.test(t)||/\b(?:talk|speak|chat|connect|transfer|refer|handover|hand over)\b.{0,40}\b(?:agent|human(?: being)?|real person|staff|sales (?:agent|person|team|rep)|customer care|someone|representative)\b/.test(t)||/\b(?:human being|real person|human agent|sales representative)\b.{0,25}\b(?:please|now|tomorrow)\b/.test(t)||/\b(?:nataka|naomba|ningependa|wacha)\b.{0,45}\b(?:mtu|mhudumu|binadamu)\b/.test(t)||/^(?:human being|real person|sales team|customer care|agent)(?: please)?[.!?]*$/.test(t);
 }
+// A question about a referenced item's stock/options is a read-only inquiry,
+// not a request to find a visually similar product or to place an order.
+export function referencedProductInquiry(text:string){
+  const t=text.trim();
+  return !/\b(?:add|remove|replace|swap|cancel|checkout|pay|mpesa|m-pesa|stk|order now)\b/i.test(t)&&
+    /\b(?:in stock|out of stock|stock availability|availability|available|different colou?rs?|different designs?|different styles?|rangi gani|rangi zingine|mnazo|mko nazo|ziko)\b/i.test(t)&&
+    (/[?]/.test(t)||/\b(?:do you|have you|is it|are there|any|which|what|check|different|available|mnazo|ziko)\b/i.test(t));
+}
+// A request to send a reference photo is not a request to resume checkout.
+export function awaitingCustomerPhoto(text:string){
+  return /\b(?:send|share|upload|forward|tuma|nitume|kutuma)\b.{0,55}\b(?:photos?|pictures?|images?|screenshots?|picha)\b/i.test(text)&&
+    /\b(?:let me|i(?:'ll| will| want to| can)|can i|may i|before|acha|wacha|nataka|naweza|nitume|nikutumie)\b/i.test(text)&&
+    !/\b(?:don't|do not|dont|not send|send me|send us|send payment|mpesa|m-pesa|stk|cancel|remove)\b/i.test(text);
+}
 export const frustratedAutomation=(t:string)=>/\b(?:it seems|looks like|i think|i feel like)\b.{0,35}\b(?:talking|chatting|speaking)\s+(?:to|with)\s+(?:an?\s+)?(?:ai|bot|robot)\b/i.test(t);
 export const wholesaleEnquiry=(t:string)=>/\b(?:wholesalers?|wholesale|resale|resell|re-sale|bei ya jumla|bei za jumla|kuuza tena)\b/i.test(t)&&!/\b(?:not wholesale|no wholesale|don't want wholesale|dont want wholesale)\b/i.test(t);
 export const pointerOnly=(t:string)=>/^(?:this|that|these|those|this one|that one|hii|hizi|hiyo|hizo|nataka (?:hii|hizi|hiyo|hizo)|(?:hii|hizi|hiyo|hizo) ziko)(?: please| pia)?[.!?]*$/i.test(t.trim());

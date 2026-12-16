@@ -2,7 +2,7 @@ import 'server-only';
 import {budgetedOpenAI} from './dbk202-ai-budget';
 import {createHmac,createHash} from 'node:crypto';
 import {neon} from '@neondatabase/serverless';
-import {productOptionsRequest,productSizeRequest,productCustomizationRequest,explicitProductChoice} from './dbk166-sales-recovery';
+import {productOptionsRequest,productSizeRequest,productCustomizationRequest,explicitProductChoice,referencedProductInquiry} from './dbk166-sales-recovery';
 import type {SalesProduct} from './dbk155-sales-core';
 const db=()=>neon(process.env.DATABASE_URL!);
 const worker='https://dbk36-whatsapp-production.victor-dmaina.workers.dev';
@@ -65,7 +65,7 @@ export async function analyzeInboundImage(image:InboundImage|null,caption:string
 }
 export async function describeInboundImage(image:InboundImage|null,caption:string):Promise<string|null>{return (await analyzeInboundImage(image,caption)).query;}
 export function referenceQuestion(text:string){
-  return /^(?:do you have (?:this|that|these|those)|is this available|are these available|and this one|this one too|yes\s+a\s*[0-6])[.!?]*$/i.test(text.trim())||/\b(?:replace|change|swap)\b/i.test(text)&&/\b(?:photo|image|picture|this|another|one)\b/i.test(text)||productOptionsRequest(text)||productSizeRequest(text)||productCustomizationRequest(text)||explicitProductChoice(text)||/^(?:yes (?:this|that)(?: one)?|yes yes|hio ndio|hiyo ndio|hii ndio|this|that|these|those|this one|that one|hii|hizi|hiyo|hio|hizo|nataka (?:hii|hizi|hiyo|hizo)|(?:hii|hizi|hiyo|hizo) ziko|how much(?: is (?:this|that)| are (?:these|those))?|bei (?:gani|ngapi)|(?:hii|hizi) ni bei gani)(?: please| pia)?[.!?]*$/i.test(text.trim());
+  return referencedProductInquiry(text)||/^(?:do you have (?:this|that|these|those)|is this available|are these available|and this one|this one too|yes\s+a\s*[0-6])[.!?]*$/i.test(text.trim())||/\b(?:replace|change|swap)\b/i.test(text)&&/\b(?:photo|image|picture|this|another|one)\b/i.test(text)||productOptionsRequest(text)||productSizeRequest(text)||productCustomizationRequest(text)||explicitProductChoice(text)||/^(?:yes (?:this|that)(?: one)?|yes yes|hio ndio|hiyo ndio|hii ndio|this|that|these|those|this one|that one|hii|hizi|hiyo|hio|hizo|nataka (?:hii|hizi|hiyo|hizo)|(?:hii|hizi|hiyo|hizo) ziko|how much(?: is (?:this|that)| are (?:these|those))?|bei (?:gani|ngapi)|(?:hii|hizi) ni bei gani)(?: please| pia)?[.!?]*$/i.test(text.trim());
 }
 export type QuotedText={role:'customer'|'assistant'|'staff'|'unknown';text:string};
 export async function referencedText(wa:string,providerId:string):Promise<QuotedText|undefined>{
