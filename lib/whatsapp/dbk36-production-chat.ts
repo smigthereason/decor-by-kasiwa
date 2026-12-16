@@ -6,7 +6,7 @@ import {neon} from '@neondatabase/serverless';
 import {randomUUID} from 'node:crypto';
 import {getStoreProducts} from '@/sanity/lib/catalog';
 import {promotionCacheKey,configuredBulkPromotion} from '../dbk164-promotion-server';
-import {agentEnabled,planSalesAction,agentVariantChoice,observedLocation,quotedCatalogueProduct,naturalPromptAssent,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,type AgentPlan} from './dbk204-sales-agent';
+import {agentEnabled,planSalesAction,agentVariantChoice,observedLocation,quotedCatalogueProduct,naturalPromptAssent,paymentAcknowledgement,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,type AgentPlan} from './dbk204-sales-agent';
 import {whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice,type PriceableProduct} from '../product-pricing';
 import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
   confirmProductionPickup,cancelProductionQuote,reviewCustomerPayment,abandonUnidentifiedCheckout,abandonedCustomerPayment,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
@@ -221,7 +221,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         const found=observedLocation(originalText,agentPlan.location);if(found)text='delivery to '+found;else agentPlan=null;
       }else if(agentPlan?.action==='checkout'&&!quoted&&clearInstruction(originalText))cmd='CHECKOUT';
       else if(agentPlan?.action==='payment_status'&&!quoted)cmd='PAYMENT STATUS';
-      else if(agentPlan?.action==='payment_consent'&&!quoted&&clearInstruction(originalText)&&current?.status==='quoted')cmd='CHECKOUT';
+      else if(agentPlan?.action==='payment_consent'&&!quoted&&clearInstruction(originalText)&&current?.status==='quoted'&&!fulfilmentConfirmed(current))cmd='CHECKOUT';
       else if(agentPlan?.action==='cart_view')cmd='CART';
       else if(agentPlan?.action==='payer_choice'&&!quoted&&clearInstruction(originalText)&&!payerNumber(originalText))cmd='PAY_OTHER_PHONE';
     }catch{console.warn('DBK204_CONTEXT_UNAVAILABLE');}
@@ -602,6 +602,14 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       ?`${prefix} Shall I send an M-PESA payment prompt for ${money(Number(o.amount_kes))} to your WhatsApp number? Say “send M-PESA prompt”${process.env.DBK178_ALTERNATE_PAYER_ENABLED==='YES'?' or “use another number”':''}.`
       :`${prefix} Shall I send an M-PESA payment prompt for ${money(Number(o.amount_kes))} to ${displayPayer(payer)}? Please ensure the phone owner agrees. Say “send M-PESA prompt” or “use another number”.`;
   };
+  // A concise second question still binds consent to the reference, current
+  // delivery location/fee, total and payer. Only server-generated variants count.
+  const paymentReminder=(o:FulfilmentOrder)=>{
+    const payer=String(o.payer_phone??waId);
+    const destination=o.fulfillment_mode==='delivery'?` to ${safe(String(o.delivery_location))}, ${safe(String(o.delivery_county))} County (delivery ${money(Number(o.delivery_fee_kes))})`:' for collection';
+    return `For ${o.reference}${destination}, shall I send the M-Pesa prompt for ${money(Number(o.amount_kes))} to ${payer===waId?'your WhatsApp number':displayPayer(payer)} now?${payer===waId?'':' Please confirm the phone owner agrees.'}`;
+  };
+  const matchesPaymentQuestion=(last:string,o:FulfilmentOrder)=>last===paymentQuestion(o)||(agent&&last===paymentReminder(o));
   // Misspelt payment words recover the exact server-owned quote question;
   // never interpret a fuzzy match as explicit financial consent.
   if(!visual&&!basketAction&&!bsuidOnly&&cmd!=='PAY'&&paymentPromptRepair(originalText)){
@@ -638,14 +646,15 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   if(agent&&!visual&&!bsuidOnly&&promptReceived(originalText)){const o=await productionCustomerOrder(waId);if(o&&['starting','prompt_sent','review_required','paid','failed'].includes(String(o.status)))return reply(o.status==='paid'?`Payment of ${money(Number(o.amount_kes))} for ${safe(String(o.reference))} is verified.`:o.status==='failed'?'That payment attempt did not complete. Let’s check your order before trying again.':o.status==='prompt_sent'?'Thanks! Complete the payment on your phone. I’ll confirm once payment is verified.':'I’m checking the status of your earlier payment. Please don’t pay again until it is verified.');}
   let expectedPayment:{reference:string;payer:string}|undefined;
   const contextualSend=agent&&!visual&&!bsuidOnly&&naturalPromptAssent(originalText);
+  const uncertainConsent=agent&&!visual&&!bsuidOnly&&!quoted&&clearInstruction(originalText)&&(paymentAcknowledgement(originalText)||agentPlan?.action==='payment_consent');
   const useOwn=!visual&&/^(?:use (?:my|this|the) (?:whatsapp )?number|use my whatsapp|same number|this number)[.!]?$/i.test(text);
   const awaitingPayer=!visual&&!bsuidOnly&&!basketAction&&!/^(?:SEARCH\b|PRODUCTS$|SHOP$|PICKUP$|CHECKOUT$|CHECK OUT$)/.test(cmd)&&await recentPaymentReply()===PAYER_INPUT;
-  if(!visual&&!bsuidOnly&&(awaitingPayer||cmd==='PAY_OTHER_PHONE'||cmd==='PAY_PHONE'||alternatePayerRequest(text)||useOwn||cmd==='PAY'||paymentAssent(text)||contextualSend)){
+  if(!visual&&!bsuidOnly&&(awaitingPayer||cmd==='PAY_OTHER_PHONE'||cmd==='PAY_PHONE'||alternatePayerRequest(text)||useOwn||cmd==='PAY'||paymentAssent(text)||contextualSend||uncertainConsent)){
     const last=await recentPaymentReply();
     const selecting=alternatePayerRequest(text)||useOwn||cmd==='PAY_OTHER_PHONE'||last===PAYER_INPUT;
     const order=await productionCustomerOrder(waId);
     const active=order&&['starting','prompt_sent','review_required'].includes(String(order.status));
-    if(active&&(selecting||cmd==='PAY'||cmd==='PAY_PHONE'||contextualSend)){
+    if(active&&(selecting||cmd==='PAY'||cmd==='PAY_PHONE'||contextualSend||uncertainConsent)){
       // An explicit alternative-payer request may reconcile the old attempt once.
       // Only a terminal provider outcome releases it; never charge here.
       if(agent&&!quoted&&selecting&&clearInstruction(originalText)&&(alternatePayerRequest(text)||cmd==='PAY_OTHER_PHONE')){
@@ -666,10 +675,11 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     }
     if(ready&&order&&(cmd==='PAY'||paymentAssent(text)||contextualSend)){
       const payer=String(order.payer_phone??waId);
-      if(last===paymentQuestion(order as {reference:unknown;amount_kes:unknown;payer_phone?:unknown})&&(!agent||clearInstruction(originalText))&&(!quoted||quoted.role==='assistant'&&quoted.text===last)){
+      if(matchesPaymentQuestion(last,order)&&(!agent||clearInstruction(originalText))&&(!quoted||quoted.role==='assistant'&&quoted.text===last)){
         expectedPayment={reference:String(order.reference),payer};cmd='PAY';
       }else if(cmd==='PAY'||contextualSend)return reply(paymentQuestion(order as {reference:unknown;amount_kes:unknown;payer_phone?:unknown}));
     }
+    if(ready&&order&&uncertainConsent&&!expectedPayment&&matchesPaymentQuestion(last,order))return reply(paymentReminder(order));
     if(agent&&contextualSend&&!expectedPayment&&!quoted&&order?.status==='quoted')cmd='CHECKOUT';
   }
   // An answer to an older quoted message must not confirm a different current prompt.

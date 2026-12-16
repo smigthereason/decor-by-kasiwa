@@ -46,7 +46,11 @@ export function quotedCatalogueProduct(text:string,products:SalesProduct[]):Sale
  const matches=products.filter(p=>lines.some(line=>line===key(p.name)||line.startsWith(key(p.name)+' — ')||line.startsWith(key(p.name)+' - ')));
  return matches.length===1?matches[0]:undefined;
 }
-export const naturalPromptAssent=(s:string)=>!s.includes('?')&&/^(?:please )?(?:send(?: it)?|tuma(?: hiyo)?|nitumie)(?: please| tafadhali)?[.!]*$/i.test(s.trim());
+// An explicit send instruction is only actionable against the current server-owned
+// payment question. Polite prefixes/suffixes do not change the instruction.
+export const naturalPromptAssent=(s:string)=>!s.includes('?')&&/^(?:(?:yes|yeah|yep|ok|okay|sure|sawa|ndio|ndiyo|please|kindly|tafadhali) )*(?:send(?: (?:it|the prompt|the payment prompt))?|tuma(?: hiyo)?|nitumie)(?: (?:please|kindly|now|tafadhali))*$/i.test(s.trim().replace(/[,.!]+/g,' ').replace(/\s+/g,' ').trim());
+// Acknowledging access to a phone is not explicit permission to initiate STK.
+export const paymentAcknowledgement=(s:string)=>!s.includes('?')&&/^(?:(?:ok|okay)(?: (?:i(?:'m| am) with the phone|i have the phone))?|i(?:'m| am) with the phone|i have the phone)$/i.test(s.trim().replace(/[’‘]/g,"'").replace(/[,.!]+/g,' ').replace(/\s+/g,' ').trim());
 export const promptReceived=(s:string)=>/^(?:i (?:have )?(?:got|received) (?:the |it|my )?(?:mpesa |m-pesa |stk )?(?:prompt|request|it)|(?:nimepata|imeingia|imefika)(?: (?:mpesa |m-pesa |stk )?prompt| hiyo| sasa)?)(?: finally)?[.! ]*$/i.test(s.trim());
 export const clearInstruction=(s:string)=>!/[?]/.test(s)&&!/\b(?:not|never|don't|dont|cancel|stop|if|how|why|what|maybe|hapana|sio|usitume)\b/i.test(s);
 export function asksPromotion(s:string){return /\b(?:offer|offers|promotion|promotions|discount|discounts|sale|ofa|punguzo)\b/i.test(s)&&! /\b(?:refund|cancel|remove|used to|yesterday|last week)\b/i.test(s);}

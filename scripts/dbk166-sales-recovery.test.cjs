@@ -784,3 +784,30 @@ test('DBK204B contextual recovery uses pending product and does not restart shop
 test('DBK204B model payment consent never authorizes STK, even with a confirmed current quote',async()=>withAgent(async()=>{
  const h=harness([],{agentPlan:(text)=>text==='Everything is looking good to me'?action204B('payment_consent'):null});h.setCart();await h.say('Place order');await h.say('Collect from store');await h.say('Everything is looking good to me');assert.equal(h.stats().calls,0);assert.equal(h.order().status,'quoted');
 }));
+
+// DBK204C: reproduce the production alternative-payer confirmation loop.
+test('DBK204C explicit natural send instructions complete the current alternative-payer quote exactly once',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ const old=process.env.DBK178_ALTERNATE_PAYER_ENABLED;process.env.DBK178_ALTERNATE_PAYER_ENABLED='YES';try{
+ for(const phrase of ['Yes send.','Send kindly','Okay, please send it','Kindly send','Sawa tuma']){
+  const h=harness([{id:'incident',name:'Incident item',slug:'incident-item',price:2150,stockQuantity:10,variants:false}],{agentPlan:()=>action204B('payment_consent')});h.setCart([{product_id:'incident',quantity:1,variant_id:''}]);await h.say('Deliver to Tala Machakos');await h.say('Checkout');await h.say('I am using a different number');const q=await h.say('0711000009');assert.match(q,/KES 2,350.*0711000009/);const reference=h.order().reference;
+  assert.match(await h.say(phrase),/requested.*KES 2,350/i,phrase);assert.equal(h.stats().calls,1,phrase);assert.equal(h.order().reference,reference);assert.equal(h.order().payer_phone,'254711000009');await h.say(phrase);assert.equal(h.stats().calls,1);
+ }
+ }finally{old===undefined?delete process.env.DBK178_ALTERNATE_PAYER_ENABLED:process.env.DBK178_ALTERNATE_PAYER_ENABLED=old;}
+})));
+test('DBK204C phone possession and ambiguous model assent request a concise bound confirmation, not a new checkout',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ const old=process.env.DBK178_ALTERNATE_PAYER_ENABLED;process.env.DBK178_ALTERNATE_PAYER_ENABLED='YES';try{
+ const h=harness([],{agentPlan:text=>text.includes('looking good')?action204B('payment_consent'):null});h.setCart();await h.say('Deliver to Tala Machakos');await h.say('Checkout');await h.say('I am using a different number');await h.say('0711000009');const ref=h.order().reference,quotes=h.stats().quotes;
+ for(const phrase of ['Okay','Okay I’m with the phone','Everything is looking good to me']){const r=await h.say(phrase);assert.match(r,/shall I send the M-Pesa prompt.*0711000009/i);assert.doesNotMatch(r,/Delivery confirmed/);assert.equal(h.stats().calls,0);assert.equal(h.stats().quotes,quotes);assert.equal(h.order().reference,ref);}
+ assert.match(await h.say('Send kindly'),/requested/);assert.equal(h.stats().calls,1);
+ }finally{old===undefined?delete process.env.DBK178_ALTERNATE_PAYER_ENABLED:process.env.DBK178_ALTERNATE_PAYER_ENABLED=old;}
+})));
+test('DBK204C natural consent cannot charge an older, unrelated, expired, changed-payer or ambiguous quote',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ const old=process.env.DBK178_ALTERNATE_PAYER_ENABLED;process.env.DBK178_ALTERNATE_PAYER_ENABLED='YES';try{
+ for(const scenario of ['unrelated','old','expired','changed','quoted','negative','question','conditional','visual']){
+ const h=harness();h.setCart();await h.say('Deliver to Tala Machakos');const before=await h.say('Checkout');await h.say('I am using a different number');await h.say('0711000009');
+ if(scenario==='unrelated')h.setLast('Which product would you like?');if(scenario==='old')h.ageLast(16*60000);if(scenario==='expired')h.expireOrder(1000);if(scenario==='changed')h.order().payer_phone='254711000008';
+ const phrase=scenario==='negative'?'Yes, do not send':scenario==='question'?'Send kindly?':scenario==='conditional'?'Send kindly if the price is correct':'Yes send.';
+ await h.say(phrase,scenario==='visual'?{query:'glue'}:undefined,scenario==='quoted'?{role:'assistant',text:before}:undefined);assert.equal(h.stats().calls,0,scenario);
+ }
+ }finally{old===undefined?delete process.env.DBK178_ALTERNATE_PAYER_ENABLED:process.env.DBK178_ALTERNATE_PAYER_ENABLED=old;}
+})));
