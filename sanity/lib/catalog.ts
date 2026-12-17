@@ -368,6 +368,8 @@ function mapProduct(
 
   return {
     id: record._id,
+    pairingIds: record.pairingIds || [],
+    merchandisedSampleIds: record.merchandisedSampleIds || [],
 
     slug:
       record.slug ||

@@ -34,3 +34,16 @@ export function currentShoppingDialogue<T extends {role:string;text:string}>(dia
  let start=0;for(let i=0;i<dialogue.length;i++)if(dialogue[i].role==='customer'&&(cartIntent(dialogue[i].text)?.kind==='clear'||/^(?:please )?(?:(?:clear|empty) (?:my |the )?(?:cart|basket)|start shopping|start over|restart|menu|continue shopping)(?: please)?[.!?]*$/i.test(dialogue[i].text.trim())))start=i+1;
  return dialogue.slice(start);
 }
+
+/** Explain missing explicit options without substituting another variant. */
+export function unavailableVariantAllocation(text:string,all:SalesVariant[],offered:SalesVariant[]):{label:string;unknown:boolean}|null{
+ if(/[?]|\b(?:not|don't|dont|instead|badala|sio|cancel|remove|pay|payment|delivery|price|bei|or|ama)\b/i.test(text))return null;
+ const parts=text.trim().replace(/^(?:i (?:want|need|would like)|nataka|naomba|nipe)\s+/i,'').split(/[,;&\n]+|\s+(?:and|na)\s+/i).filter(x=>x.trim());
+ const parsed=parts.map(part=>/^(\d{1,2})\s+([\p{L}][\p{L}\s-]{0,65})$/iu.exec(part.trim()));
+ if(parsed.some(x=>!x))return null;
+ const rows=parsed.map(m=>({label:m![2],quantity:Number(m![1]),variant:selectVariant(m![2],all)}));
+ const colours=/^(?:purple|violet|pink|white|black|blue|red|yellow|green|orange|brown|grey|gray|cream|beige|gold|silver|navy|ivory|maroon|zambarau|nyeupe|nyeusi|bluu|waridi)$/i;
+ if(!rows.some(r=>r.variant||colours.test(r.label)))return null;
+ for(const r of rows){if(!r.variant){if(colours.test(r.label)||rows.some(x=>x.variant))return {label:r.label,unknown:!all.length};continue;}if(r.quantity>0&&(r.variant.stockQuantity===null||r.variant.stockQuantity<r.quantity||!offered.some(v=>v.id===r.variant!.id)))return {label:r.variant.label,unknown:r.variant.stockQuantity===null||!offered.some(v=>v.id===r.variant!.id)&&r.variant.stockQuantity>=r.quantity};}
+ return null;
+}

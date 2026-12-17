@@ -73,6 +73,8 @@ export type StoreProduct = {
   salePrice?: number;
   saleStartAt?: string;
   saleEndAt?: string;
+  pairingIds?: string[];
+  merchandisedSampleIds?: string[];
   pairings?: StoreProduct[];
   merchandisedSamples?: StoreProduct[];
 
