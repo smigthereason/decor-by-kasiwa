@@ -1284,7 +1284,7 @@ function withNeonCatalogBalance(product: StoreProduct, rows: Dbk69Balance[], sto
   };
 }
 
-export async function getStoreProducts(channel: "ecommerce" | "pos" = "ecommerce", storeId?: string): Promise<
+export async function getStoreProducts(channel: "ecommerce" | "pos" = "ecommerce", storeId?: string, uncached=false): Promise<
   StoreProduct[]
 > {
   if (
@@ -1297,7 +1297,7 @@ export async function getStoreProducts(channel: "ecommerce" | "pos" = "ecommerce
   // Published ecommerce catalogue can use the Sanity API CDN and the existing
   // 10s Next cache. POS inventory reads remain direct and uncached.
   // Checkout/payment settlement must continue to validate authoritative stock.
-  const catalogueReader = channel === "pos" || process.env.DBK_PUBLIC_CATALOG_CDN === "0"
+  const catalogueReader = uncached || channel === "pos" || process.env.DBK_PUBLIC_CATALOG_CDN === "0"
     ? serverClient
     : client;
   const records =
@@ -1314,7 +1314,7 @@ export async function getStoreProducts(channel: "ecommerce" | "pos" = "ecommerce
       | order(_createdAt desc, name asc)
       ${productProjection}`,
       {},
-      channel === "pos" ? { cache: "no-store" } : { next: { revalidate: 10 } },
+      uncached || channel === "pos" ? { cache: "no-store" } : { next: { revalidate: 10 } },
     );
 
   const products = records.map(mapProduct);

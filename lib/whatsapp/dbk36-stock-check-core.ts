@@ -24,27 +24,35 @@ export function validateQuoteRequest(value:unknown):{reference:string;amountKes:
   }
   return Number.isSafeInteger(sum)&&sum===x.amountKes?{reference:x.reference,amountKes:x.amountKes,lines}:null;
 }
-/** Deny unknown stock, ambiguous variants, price changes, or unavailable items. */
-export function compareAuthoritativeQuote(
-  quote:{reference:string;amountKes:number;lines:Line[]},
-  saleCatalogue:Item[], locationStock:Item[]
-):boolean {
-  if(!Array.isArray(saleCatalogue)||!Array.isArray(locationStock))return false;
+/** Diagnose the exact rejected line without relaxing the payment gate. */
+export type QuoteIssue={productId:string;variantId:string;reason:'product_missing'|'product_disabled'|'variant_missing'|'stock_unknown'|'stock_insufficient'|'price_changed'|'invalid_quote';available?:number;expectedSubtotal?:number};
+export function inspectAuthoritativeQuote(quote:{reference:string;amountKes:number;lines:Line[]},saleCatalogue:Item[],locationStock:Item[]):QuoteIssue[]{
+  if(!Array.isArray(saleCatalogue)||!Array.isArray(locationStock)||!validateQuoteRequest(quote))return [{productId:'',variantId:'',reason:'invalid_quote'}];
   const bySale=new Map(saleCatalogue.map(p=>[p.id,p]));
   const byStock=new Map(locationStock.map(p=>[p.id,p]));
-  return quote.lines.every(line=>{
-    const product=bySale.get(line.productId);const stock=byStock.get(line.productId);
-    if(!product||!stock||product.available===false||product.ecommerceEnabled===false)return false;
+  const issues:QuoteIssue[]=[];
+  for(const line of quote.lines){
+    const id={productId:line.productId,variantId:line.variantId||''};
+    const product=bySale.get(line.productId),stock=byStock.get(line.productId);
+    if(!product||!stock){issues.push({...id,reason:'product_missing'});continue;}
+    if(product.available===false||product.ecommerceEnabled===false||stock.available===false){issues.push({...id,reason:'product_disabled'});continue;}
     const variants=Array.isArray(product.variants)?product.variants:[];
-    if(variants.length>0 && !line.variantId)return false;
     const variant=line.variantId?variants.find(v=>v.id===line.variantId):null;
-    if(line.variantId&&!variant)return false;
     const stockVariant=line.variantId?stock.variants?.find(v=>v.id===line.variantId):null;
-    if(line.variantId&&!stockVariant)return false;
-    const salePrice=variant?.price??product.price;
-    const qty=stockVariant?.stockQuantity??(line.variantId?null:stock.stockQuantity);
-    if(!Number.isFinite(salePrice)||!Number.isInteger(salePrice)||salePrice<=0 ||
-       typeof qty!=='number'||!Number.isSafeInteger(qty)||qty<line.quantity)return false;
-    return salePrice*line.quantity===line.subtotal;
-  });
+    if((variants.length>0&&!line.variantId)||(line.variantId&&(!variant||!stockVariant))){issues.push({...id,reason:'variant_missing'});continue;}
+    const price=variant?.price??product.price,qty=stockVariant?.stockQuantity??(line.variantId?null:stock.stockQuantity);
+    if(typeof qty!=='number'||!Number.isSafeInteger(qty)||qty<0){issues.push({...id,reason:'stock_unknown'});continue;}
+    if(qty<line.quantity){issues.push({...id,reason:'stock_insufficient',available:qty});continue;}
+    if(!Number.isSafeInteger(price)||price<=0||!Number.isSafeInteger(price*line.quantity)){issues.push({...id,reason:'invalid_quote'});continue;}
+    if(price*line.quantity!==line.subtotal)issues.push({...id,reason:'price_changed',expectedSubtotal:price*line.quantity});
+  }
+  return issues;
+}
+/** Deny unknown stock, ambiguous variants, price changes, or unavailable items. */
+export function compareAuthoritativeQuote(quote:{reference:string;amountKes:number;lines:Line[]},saleCatalogue:Item[],locationStock:Item[]):boolean {
+  return inspectAuthoritativeQuote(quote,saleCatalogue,locationStock).length===0;
+}
+export class CheckoutValidationError extends Error {
+  readonly issues:QuoteIssue[];
+  constructor(code:string,issues:QuoteIssue[]){super(code);this.name='CheckoutValidationError';this.issues=issues;}
 }

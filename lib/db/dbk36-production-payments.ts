@@ -3,7 +3,7 @@ import {darajaFetch,getDarajaToken} from '@/lib/mpesa/dbk173-transport';
 import {neon} from '@neondatabase/serverless';
 import {getStoreProducts} from '@/sanity/lib/catalog';
 import {whatsappQuoteCatalogue} from '@/lib/product-pricing';
-import {compareAuthoritativeQuote} from '@/lib/whatsapp/dbk36-stock-check-core';
+import {inspectAuthoritativeQuote,CheckoutValidationError} from '@/lib/whatsapp/dbk36-stock-check-core';
 import {callbackMetadata,darajaTransactionDate,queryDarajaStkStatus,
   type DarajaStkCallbackPayload} from '@/lib/whatsapp/dbk36-production-daraja';
 import {commitAutomaticallyVerifiedStock} from '@/lib/db/dbk36-fulfillment';
@@ -97,12 +97,11 @@ export async function createProductionCheckout(raw:unknown){
   if(process.env.DBK36_WA_STORE_LOCATION_ID!==PINNED_STORE)
     throw new Error('PRODUCTION_STORE_PIN_INVALID');
   // Never use an unchecked cart price to open a payment quote.
-  const [catalogue,storeStock]=await Promise.all([getStoreProducts('ecommerce'),getStoreProducts('pos',PINNED_STORE)]);
+  const [catalogue,storeStock]=await Promise.all([getStoreProducts('ecommerce',undefined,true),getStoreProducts('pos',PINNED_STORE)]);
   const lines=input.cart.map(x=>({productId:x.productId,variantId:x.variantId,
     quantity:x.quantity,subtotal:x.subtotalMinor/100}));
-  if(lines.some(x=>!Number.isSafeInteger(x.subtotal))||!compareAuthoritativeQuote(
-    {reference:input.reference,amountKes:input.amountKes-(input.delivery?.feeKes??0),lines},whatsappQuoteCatalogue(catalogue,lines),storeStock))
-    throw new Error('LIVE_STORE_PRICE_OR_STOCK_NOT_VERIFIED');
+  const issues=inspectAuthoritativeQuote({reference:input.reference,amountKes:input.amountKes-(input.delivery?.feeKes??0),lines},whatsappQuoteCatalogue(catalogue,lines),storeStock);
+  if(issues.length){console.warn('DBK204J_CHECKOUT_VALIDATION',{stage:'quote',issues});throw new CheckoutValidationError('LIVE_STORE_PRICE_OR_STOCK_NOT_VERIFIED',issues);}
   const sql=db();
   await sql`UPDATE public.dbk36_wa_prod_payment_orders
     SET status='cancelled',last_error_code='QUOTE_EXPIRED',updated_at=now()
@@ -235,12 +234,11 @@ export async function payProductionCheckout(waId:string,expected?:{reference:str
   const parsed=parseCheckout({reference,waId,amountKes:amount,cart,fulfillment:order.fulfillment_mode??'pickup',...(delivery?{delivery}:{})});
   if(!parsed)throw new Error('CHECKOUT_SNAPSHOT_INVALID');
   if(parsed.delivery)await validateDeliveryRate(parsed.delivery);
-  const [catalogue,storeStock]=await Promise.all([getStoreProducts('ecommerce'),getStoreProducts('pos',PINNED_STORE)]);
+  const [catalogue,storeStock]=await Promise.all([getStoreProducts('ecommerce',undefined,true),getStoreProducts('pos',PINNED_STORE)]);
   const lines=parsed.cart.map(x=>({productId:x.productId,variantId:x.variantId,
     quantity:x.quantity,subtotal:x.subtotalMinor/100}));
-  if(lines.some(x=>!Number.isSafeInteger(x.subtotal))||!compareAuthoritativeQuote(
-    {reference,amountKes:amount-(parsed.delivery?.feeKes??0),lines},whatsappQuoteCatalogue(catalogue,lines),storeStock))
-    throw new Error('LIVE_STOCK_CHANGED_NO_CHARGE');
+  const issues=inspectAuthoritativeQuote({reference,amountKes:amount-(parsed.delivery?.feeKes??0),lines},whatsappQuoteCatalogue(catalogue,lines),storeStock);
+  if(issues.length){console.warn('DBK204J_CHECKOUT_VALIDATION',{stage:'payment',issues});throw new CheckoutValidationError('LIVE_STOCK_CHANGED_NO_CHARGE',issues);}
   const sql=db();
   // OAuth is read-only: do it before claiming the irreversible STK attempt.
   // Failure here leaves the quote retryable; the STK endpoint was never called.
