@@ -27,17 +27,26 @@ function currentManagedMessage(timestamp:unknown,wa:string,settings:NonNullable<
  * No fictitious staff identity or inbound customer activity is created. */
 async function recordPhoneEcho(sql:ReturnType<typeof db>,wa:string,id:string,text:string,timestamp:string){
   const key='phone:'+id,at=new Date(Number(timestamp)*1000).toISOString();
+  // An API outbound can be echoed by coexistence before the send response
+  // persists its provider ID. Defer matching in-flight echoes, never guess
+  // ownership from text alone. The Worker returns 503 for provider retry.
+  const inflight=await sql`SELECT request_id FROM public.dbk159_wa_outbound WHERE wa_id=${wa}
+    AND actor_id IN ('AI','SYSTEM_PAYMENT') AND status='sending'
+    AND message_text=${text} AND created_at>now()-interval '30 seconds'
+    AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE provider_message_id=${id}) LIMIT 1`;
+  if(inflight.length){console.info('DBK204K_ECHO_DEFERRED');throw new Error('OUTBOUND_ECHO_AWAITING_PROVIDER_ID');}
+
   const results=await sql.transaction([
     sql`INSERT INTO public.dbk36_wa_conversations(wa_id,mode) VALUES(${wa},'human') ON CONFLICT(wa_id) DO NOTHING`,
     sql`SELECT wa_id FROM public.dbk36_wa_conversations WHERE wa_id=${wa} FOR UPDATE`,
-    sql`UPDATE public.dbk36_wa_conversations SET mode='human',last_outbound_at=GREATEST(last_outbound_at,${at}::timestamptz),updated_at=now() WHERE wa_id=${wa} AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE request_id=${key} OR provider_message_id=${id})`,
-    sql`UPDATE public.dbk36_wa_messages SET status='done',updated_at=now() WHERE wa_id=${wa} AND direction='in' AND status='pending' AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE request_id=${key} OR provider_message_id=${id}) RETURNING id,message_type`,
+    sql`UPDATE public.dbk36_wa_conversations SET mode='human',last_outbound_at=GREATEST(last_outbound_at,${at}::timestamptz),updated_at=now() WHERE wa_id=${wa} AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE request_id=${key} OR provider_message_id=${id}) AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_assignment_audit a WHERE a.wa_id=${wa} AND a.action='resume' AND a.created_at>${at}::timestamptz)`,
+    sql`UPDATE public.dbk36_wa_messages SET status='done',updated_at=now() WHERE wa_id=${wa} AND direction='in' AND status='pending' AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE request_id=${key} OR provider_message_id=${id}) AND NOT EXISTS(SELECT 1 FROM public.dbk159_wa_assignment_audit a WHERE a.wa_id=${wa} AND a.action='resume' AND a.created_at>${at}::timestamptz) RETURNING id,message_type`,
     sql`INSERT INTO public.dbk159_wa_outbound(request_id,wa_id,actor_id,actor_name,message_text,status,provider_message_id,created_at)
       SELECT ${key},${wa},'PHONE_APP','WhatsApp phone',${text},'accepted',${id},${at}::timestamptz
       WHERE NOT EXISTS(SELECT 1 FROM public.dbk159_wa_outbound WHERE provider_message_id=${id})
       ON CONFLICT(request_id) DO NOTHING RETURNING request_id`
   ]);
-  if(results[4].length)console.info('DBK204D_HANDOVER',{reason:'phone_app_echo'});
+  if(results[4].length)console.info('DBK204K_PHONE_ECHO_RECORDED');
   return {inserted:results[4].length,images:results[3].filter((r:Record<string,unknown>)=>r.message_type==='image').map((r:Record<string,unknown>)=>String(r.id))};
 }
 /** Only called by the HMAC-verified Worker after the Worker itself verifies Meta. */
@@ -178,6 +187,7 @@ export async function processProductionWhatsAppQueue(limit=3){
         }
         });
       }
+      if(m.mode!=='bot')console.info('DBK204K_QUEUE_NO_AI',{reason:'human_mode'});
       await sql`UPDATE public.dbk36_wa_messages SET status='done',updated_at=now() WHERE id=${id}::uuid AND status='processing'`;
       out.processed++;
     }catch{

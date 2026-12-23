@@ -17,7 +17,7 @@ import {aiMessageBlocked} from './dbk202-ai-budget';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
 import {checkoutIntent,paymentPromptRepair,deliveryAssent,deliveryRejection,countyFromDeliveryQuestion,deliveryEnquiry,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
 import {getPublishedKnowledge} from './dbk155-knowledge';
-import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayPayer,deliveryTiming} from './dbk178-policy';
+import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayPayer,deliveryTiming,asksProductionTiming,productionTimingReply} from './dbk178-policy';
 import {namedOrderRequest,namedOrderCandidates,parseDeliveryContext,deliveryMethod,CHECKOUT_CONTEXT_MS} from './dbk167-order-context';
 import {cartIntent,cartTarget,cartRemovalPositions,CART_CHOICE,paymentStatusIntent,glueSearchPage} from './dbk176-cart-intent';
 import {compareCataloguePhotos,type VisualLookup,type QuotedText} from './dbk166-inbound-media';
@@ -228,6 +228,35 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const clearDelivery=async()=>{await db`UPDATE public.dbk36_wa_conversations SET delivery_context=NULL,staff_review_reason=CASE WHEN staff_review_reason='Delivery quote' THEN NULL ELSE staff_review_reason END,updated_at=now() WHERE wa_id=${waId} AND delivery_context IS NOT NULL`;};
   let deliveryContext=parseDeliveryContext(conversation[0]?.delivery_context);
   if(conversation[0]?.mode==='human')return reply('A staff member will assist you. Our team can return this conversation to automated shopping.');
+  // Answer informational timing questions even when a location or payment is pending.
+  // Do not mutate cart, delivery address, checkout, or staff ownership.
+  if(!visual&&asksProductionTiming(originalText)){
+    const knowledge=await getPublishedKnowledge();
+    return reply(productionTimingReply(knowledge.delivery+'\n'+knowledge.products,originalText));
+  }
+
+  // Price guides are read-only; unavailable catalogue entries must not disappear
+  // or become selectable cart options. Use authoritative cached catalogue prices.
+  if(agent&&!visual&&!quoted&&/\b(?:price list|price guide|price catalogue|prices|bei)\b/i.test(originalText)&&!explicitPaperSizes(originalText).length&&!/\b(?:add|remove|pay|checkout|cancel|cart|order now)\b/i.test(originalText)){
+    const families=[['Portraits',/\bportraits?\b/i],['Frames',/\bframes?\b/i],['Prints',/\bprints?\b/i]] as const;
+    const selected=families.filter(([,pattern])=>pattern.test(originalText));
+    if(selected.length){
+      const {products,fresh}=await catalogue();
+      if(!fresh)return reply("I can’t confirm current catalogue prices right now. Please try again shortly.");
+      const sections=selected.map(([name,pattern])=>{
+        const matching=products.filter(p=>pattern.test(p.name)&&explicitPaperSizes(p.name).length&&!(name==='Portraits'&&/\bframes?\b/i.test(p.name)));
+        const rows=matching.sort((a,b)=>a.name.localeCompare(b.name)).flatMap(p=>{
+          const line=(label:string,price:number,stock:number|null)=>{
+            const tier=p.wholesalePrice&&p.wholesaleMinQuantity&&p.wholesalePrice<price?` · ${p.wholesaleMinQuantity}+ at ${money(p.wholesalePrice)} each`:'';
+            return `• ${safe(label)} — ${money(price)}${tier}${stock===0?' — out of stock':stock===null?' — availability not confirmed':''}`;
+          };
+          return p.variants&&p.variantOptions?.length?p.variantOptions.map(v=>line(p.name+' ('+v.label+')',v.price,v.stockQuantity)):[line(p.name,p.price,p.variants?null:p.stockQuantity)];
+        });
+        return rows.length?name+'\n'+rows.join('\n'):name+'\nNo confirmed catalogue entries.';
+      });
+      return reply(sections.join('\n\n')+'\n\nWhich product and size would you like?');
+    }
+  }
   if(cmd==='PICKUP'&&originalText.includes('?'))return reply('Yes, store collection is available. If you would like to collect your order, say “collect from store”. No payment has been requested.');
   if(cmd==='BOT'||/^(?:continue with kasiwa|resume shopping|talk to kasiwa|endelea na kasiwa|tuendelee na kasiwa)[.!]*$/i.test(originalText)){
     await db`UPDATE public.dbk36_wa_conversations SET mode='bot',updated_at=now() WHERE wa_id=${waId} AND staff_owner_id IS NULL`;
@@ -1320,6 +1349,11 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     // ambiguous, has no exact match, or the customer explicitly asks for more.
     const initial=!advance&&photo&&confirmed.length?remaining.filter(p=>confirmed.some(x=>x.id===p.id)):!advance&&!photo&&(!found.categoryOnly||identity.length===1)&&exact.length>0?remaining.filter(p=>exact.some(x=>x.id===p.id)):remaining;
     const page=initial.slice(0,5);
+    const family=!advance&&!photo&&/^(?:personal |art |imported |picture |photo )?(?:portraits?|frames?|prints?)$/i.test(cleanProductQuery(query))?cleanProductQuery(query).replace(/s$/i,''):null;
+    const absent=family?products.filter(p=>explicitPaperSizes(p.name).length&&new RegExp('\\b'+family+'s?\\b','i').test(p.name)&&!browseInStock(p)&&(p.variants?!!p.variantOptions?.length&&p.variantOptions.every(v=>v.stockQuantity===0):p.stockQuantity===0)):[];
+    const absentNote=absent.length?'\n\nCurrently out of stock:\n'+absent.map(p=>'• '+safe(p.name)+' — '+money(p.price)).join('\n'):'';
+    if(!page.length&&absentNote){await saveEmptyBrowse({...state,asked:true});return reply('These catalogue items are currently unavailable.'+absentNote);}
+
     if(!page.length){
       if(advance&&state.seen.length)return reply('That is everything I can find in this category right now. '+browseWebsite);
       const asked=state.asked;
@@ -1334,7 +1368,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const more=!(identity.length===1&&!advance||photo&&confirmed.length>0&&!advance)&&all.some(p=>!next.seen.includes(p.id));
     const phrase=state.category?'Other '+state.category:'Show more';
     const extra=(identity.length===1&&!browseInStock(identity[0])?'\nI’ve asked our sales team to verify stock.': '')+(more?`\nIf not the one, reply “${phrase}” for the next options.`:'')+(photo&&!state.asked? '\nYou can also describe its colour, shape or design.':'')+(advance?'\n'+browseWebsite:'');
-    return {...result,reply:(photo&&confirmed.length?'These may match the photo.\n\n':'')+result.reply+extra};
+    return {...result,reply:(photo&&confirmed.length?'These may match the photo.\n\n':'')+result.reply+extra+absentNote};
   }
   async function showSearch(query:string):Promise<Answer>{
     if(!fresh||!groupedMatches(query,products).items.length)await recoverCatalogue();
@@ -1397,7 +1431,10 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const unique=[...new Map(selected.map(m=>[m.product.id,m.product])).values()].slice(0,5);
     const prefix=available.length?(swahili?'Ndiyo, tunazo.':'Yes, we do.'):
       unknown?'I can’t confirm stock for '+safe(query)+' right now.':matches.length||familyMatches.length?'No, we don’t have '+safe(query)+' in stock right now.':'I couldn’t find '+safe(query)+' in our current catalogue.';
-    if(!unique.length)return reply(prefix);
+    const broadPaper=/^(?:personal |art |imported |picture |photo )?(?:portraits?|frames?|prints?)$/i.test(query.trim());
+    const unavailablePaper=broadPaper?matches.filter(m=>m.stock===0):[];
+    const unavailableNote=unavailablePaper.length?'\n\nCurrently out of stock:\n'+unavailablePaper.map(m=>'• '+safe(m.product.name)+(m.variant?' ('+safe(m.variant.label)+')':'')+' — '+money(m.variant?.price??m.product.price)).join('\n'):'';
+    if(!unique.length)return reply(prefix+unavailableNote);
     const chosen=available.length&&available.length===1?available[0]:undefined;
     const variant=chosen?.variant;
     const result=await show(unique,false,{query:query.slice(0,150),category:browseCategory(family,products),seen:unique.map(p=>p.id),asked:true,photo:false,...(chosen&&variant?{visualSelection:{productId:chosen.product.id,variantId:variant.id,expiresAt:Date.now()+CHECKOUT_CONTEXT_MS}}:{})});
@@ -1413,7 +1450,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const exactImages=options.length?variantPhotos(p,options,(item,v)=>`${safe(item.name)} (${safe(v.label)}) — ${money(v.price)}`):[];
       return exactImages.length?exactImages:(!options.length||family===query&&!available.length||family===query&&stockCatalogueMatches(query,[p]).length===(p.variantOptions||[]).length)?productPhotos([p],item=>`${safe(item.name)} — ${money(item.price)}\nProduct reference photo`):[];
     }).slice(0,5);
-    return {...result,images,reply:prefix+'\n'+(available.length?'Here '+(unique.length===1?'is what we have:':'are some available options:'):'But we do have these options available:')+'\n\n'+rows.join('\n\n')+'\n\n'+(available.length&&chosen&&variant?'How many would you like?':'Which would you prefer?')};
+    return {...result,images,reply:prefix+'\n'+(available.length?'Here '+(unique.length===1?'is what we have:':'are some available options:'):'But we do have these options available:')+'\n\n'+rows.join('\n\n')+'\n\n'+(available.length&&chosen&&variant?'How many would you like?':'Which would you prefer?')+unavailableNote};
   }
   if(agent&&!visual&&!quoted&&!requestedEdits&&!basketAction&&!checkoutWords&&!purchaseWords&&!trustedSlug){
     // Model can classify unfamiliar stock phrasing; its query must retain literal
@@ -1492,8 +1529,11 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(!fresh||!products.some(sized))await recoverCatalogue();
     if(!fresh)return reply('I can’t refresh the portrait catalogue right now. Your photo is still in this chat. Please try again shortly.');
     const available=products.filter(p=>sized(p)&&browseInStock(p)).sort((a,b)=>explicitPaperSizes(a.name)[0].localeCompare(explicitPaperSizes(b.name)[0]));
-    if(!available.length)return reply('I can’t confirm any portrait sizes in stock right now. Your photo is still in this chat.');
-    return show(available.slice(0,8),false,{query:'personal portraits',category:'personal portraits',seen:available.slice(0,8).map(p=>p.id),asked:false,photo:true});
+    const unavailable=products.filter(p=>sized(p)&&!browseInStock(p));
+    const note=unavailable.length?'\n\nOther catalogue sizes (not currently available to order):\n'+unavailable.map(p=>safe(p.name)+' — '+money(p.price)+(p.variants?p.variantOptions?.length&&p.variantOptions.every(v=>v.stockQuantity===0)?' (out of stock)':' (availability not confirmed)':p.stockQuantity===0?' (out of stock)':' (availability not confirmed)')).join('\n'):'';
+    if(!available.length)return reply('I can’t confirm any portrait sizes in stock right now. Your photo is still in this chat.'+note);
+    const result=await show(available.slice(0,8),false,{query:'personal portraits',category:'personal portraits',seen:available.slice(0,8).map(p=>p.id),asked:false,photo:true});
+    return {...result,reply:result.reply+note};
   }
   if(portraitQuery){
     const size=portraitSize!;

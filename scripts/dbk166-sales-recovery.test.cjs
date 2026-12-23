@@ -14,7 +14,7 @@ function harness(extra=[],config={}){let catalogue=[...products,...extra];let sy
     if(q.includes('SELECT id FROM public.dbk36_wa_messages'))return [{id:'old-inbound'}];
     if(q.includes('SELECT image_url,message_text FROM public.dbk159_wa_outbound'))return config.sentPhotos||[];
     if(q.includes('FROM public.dbk159_wa_outbound'))return last&&Date.now()-lastAt<(q.includes("interval '15 minutes'")?900000:q.includes("interval '48 hours'")?172800000:86400000)?[{message_text:last,...(q.includes('SELECT actor_id,message_text')?{actor_id:config.lastActor||'AI'}:{})}]:[];
-    if(q.includes('SELECT content'))return [{content:Object.fromEntries(['tone','business','delivery','returns','payments','products','examples','handover'].map(k=>[k,k==='delivery'?'Tharaka-Nithi = 250 Shillings\nNairobi = 150 Shillings\nKiambu = 150 Shillings\nMachakos = 200 Shillings':k==='products'&&config.productKnowledge?config.productKnowledge:'test']))}];
+    if(q.includes('SELECT content'))return [{content:Object.fromEntries(['tone','business','delivery','returns','payments','products','examples','handover'].map(k=>[k,k==='delivery'?(config.deliveryKnowledge||'Tharaka-Nithi = 250 Shillings\nNairobi = 150 Shillings\nKiambu = 150 Shillings\nMachakos = 200 Shillings'):k==='products'&&config.productKnowledge?config.productKnowledge:'test']))}];
     if(q.includes("SET mode='human'")){if(mode!=='bot')return [];mode='human';return [{wa_id:wa}];}
     if(q.includes('SELECT products_json'))return [{products_json:catalogue,synced_at:syncedAt}];
     if(q.includes('INSERT INTO public.dbk36_wa_catalogue_cache')){catalogue=JSON.parse(v[0]);syncedAt=new Date().toISOString();return [{synced_at:syncedAt}];}
@@ -984,3 +984,29 @@ const merchSource204J={id:'print204j',name:'A3 Printed and Laminated',slug:'a3-p
 const merchExtras204J=[{id:'tape1-204j',name:'1M Double Sided Nano Tape',slug:'tape-1m',price:100,stockQuantity:20,variants:false},{id:'tape2-204j',name:'2M Double Sided Nano Tape',slug:'tape-2m',price:180,stockQuantity:20,variants:false},{id:'hook-204j',name:'Picture Hanging Accessory',slug:'picture-hanging-accessory',price:40,stockQuantity:10,variants:true,variantOptions:[{id:'hook-black',label:'Black',price:60,stockQuantity:5},{id:'hook-white',label:'White',price:80,stockQuantity:5}]}];
 test('DBK204J revised all three eligible configured pairings are shown once with verified prices and links, no cart additions',async()=>withAgent(async()=>{const h=harness([merchSource204J,...merchExtras204J]);await h.say('SEARCH A3 Printed and Laminated');await h.say('Yes please');const r=await h.say('1');assert.match(r,/pair well with A3 Printed and Laminated/);assert.equal((r.match(/1M Double Sided Nano Tape/g)||[]).length,1);assert.match(r,/2M Double Sided Nano Tape \(KES 180\)/);assert.match(r,/Picture Hanging Accessory \(from KES 60, options available\)/);assert.match(r,/shop\/picture-hanging-accessory/);assert.deepEqual(h.cart().map(x=>x.product_id),[merchSource204J.id]);assert.equal(h.stats().calls,0);}));
 test('DBK204J revised merchandising excludes cart items, unavailable and unknown stock without inventing alternatives',async()=>withAgent(async()=>{const h=harness([merchSource204J,...merchExtras204J.map(p=>p.id==='tape2-204j'?{...p,stockQuantity:0}:p.id==='hook-204j'?{...p,variantOptions:p.variantOptions.map(v=>({...v,stockQuantity:null}))}:p)]);h.setCart([{product_id:'tape1-204j',variant_id:'',quantity:1}]);await h.say('SEARCH A3 Printed and Laminated');await h.say('Yes please');const r=await h.say('1');assert.doesNotMatch(r,/pair well|You might also like|2M Double Sided Nano Tape|Picture Hanging Accessory/);assert.equal(h.cart().length,2);assert.equal(h.stats().calls,0);}));
+
+test('DBK204K mixed-language turnaround interrupts stale location routing without mutating checkout',async()=>withAgent(async()=>{
+ const h=harness([],{deliveryKnowledge:'Delivery takes 24hrs for all production items after payment is confirmed.',agentPlan:()=>action204B('delivery_enquiry','','')});
+ h.setCart();h.setContext({location:'Kikuyu',county:'Kiambu'});h.setLast('Yes, we deliver. Which town or area are you in?');
+ for(const question of ['Nki order now nachukua saa ngapi?!','Nauliza inatake how long kutengenezwa ndio nichuke','I am asking\nIf i order now, how long does production take']){
+  const r=await h.say(question);assert.match(r,/24 hours/);assert.doesNotMatch(r,/Which county|Which town/);assert.equal(h.context().county,'Kiambu');assert.equal(h.stats().mode,'bot');assert.equal(h.stats().calls,0);
+ }
+}));
+test('DBK204K timing without a published duration does not invent an SLA',async()=>withAgent(async()=>{
+ const h=harness();assert.match(await h.say('Nki order now nachukua saa ngapi?!'),/sina muda uliothibitishwa/);assert.equal(h.stats().calls,0);
+}));
+const frame204K={id:'frame204k',name:'A5 Imported Frame',slug:'a5-frame',price:450,stockQuantity:0,variants:false};
+const portrait204K={id:'a3-204k',name:'A3 Personal Portraits',slug:'a3-personal',price:400,wholesalePrice:300,wholesaleMinQuantity:5,stockQuantity:10,variants:false};
+const outPortrait204K={id:'a5-204k',name:'A5 Personal Portrait',slug:'a5-personal',price:200,stockQuantity:0,variants:false};
+test('DBK204K catalogue price guide shows unavailable entries and actual wholesale tiers, without cart mutation',async()=>withAgent(async()=>{
+ const h=harness([frame204K,portrait204K,outPortrait204K,portrait204J]);const r=await h.say('Show me the price list for portraits and frames');
+ assert.match(r,/A5 Imported Frame — KES 450 — out of stock/);assert.match(r,/A3 Personal Portraits — KES 400 · 5\+ at KES 300 each/);assert.match(r,/A5 Personal Portrait — KES 200 — out of stock/);assert.match(r,/a4 personal\).*KES 250/i);assert.equal(h.cart().length,0);assert.equal(h.stats().mode,'bot');assert.equal(h.stats().calls,0);
+}));
+test('DBK204K photo batch remains active and A3 is accepted without payment or staff assignment',async()=>withAgent(async()=>{
+ const h=harness([portrait204K,outPortrait204K]);const photo={query:null,documentType:'personal_photo'};
+ await h.say('',photo);await h.say('',photo);const sizes=await h.say('What sizes do you have?');assert.match(sizes,/A5 Personal Portrait — KES 200 \(out of stock\)/);
+ assert.match(await h.say('A3'),/How many personal portraits/);assert.equal(h.stats().mode,'bot');assert.equal(h.stats().calls,0);
+}));
+test('DBK204K broad frame enquiry discloses unavailable size separately from available choices',async()=>withAgent(async()=>{
+ const available={...frame204K,id:'frame-a6',name:'A6 Imported Frame',stockQuantity:5,price:350};const h=harness([frame204K,available]);const r=await h.say('Do you have frames in stock?');assert.match(r,/A6 Imported Frame/);assert.match(r,/Currently out of stock:[\s\S]*A5 Imported Frame/);assert.equal(h.cart().length,0);
+}));
