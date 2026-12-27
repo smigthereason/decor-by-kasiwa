@@ -7,12 +7,15 @@ export function explicitQuantityRequest(text:string){
  if(/[?]|\b(?:not|no|don't|dont|instead|if|or|and|na|cancel|remove|pay|payment|mpesa|m-pesa|stk|cart|checkout|deliver|delivery|refund|order status|sio|si|usinipe)\b/i.test(text))return null;
  const m=/^(?:nataka|naomba|i want|i need|i would like)\s+([^.!?,;\n]{3,100})[.!;,\n]+\s*((?:nipee?|give me|i'll take|make it)\s+[^.!?,;\n]+)[.!]*$/i.exec(text.trim());
  const prefix=/^(?:nataka|naomba|i want|i need|i would like|give me)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|moja|mbili|tatu|nne|tano)\s+(?:units? of |pieces? of )?([^.!?,;\n]{3,100})[.!]*$/i.exec(text.trim());
- if(!m&&!prefix)return null;
- const product=m?m[1]:prefix![2];
+ // A bare count + explicit colour + named product is also a purchase
+ // instruction. Require colour to avoid treating size/model numbers as counts.
+ const bare=!m&&!prefix?/^(\d{1,2})\s+((?:white|black|cream|beige|brown|grey|gray|gold|silver|red|pink|green|blue|yellow|purple|orange)\s+[^.!?,;\n]{3,100})[.!]*$/i.exec(text.trim()):null;
+ if(!m&&!prefix&&!bare)return null;
+ const product=m?m[1]:(prefix||bare)![2];
  // A count referring to an already discussed item is not a new product name.
  // Let the existing contextual quantity handler retain the selected product.
  if(prefix&&/^(?:(?:of\s+)?(?:it|this|that|them|these|those|hii|hiyo|hizi|hizo|hio)|(?:pcs?|pieces?|units?|items?)(?:\s+(?:please|tafadhali|tu))?|please|tafadhali|tu)$/i.test(product.trim()))return null;
- const quantity=purchaseFollowup(m?m[2]:prefix![1])?.quantity;
+ const quantity=purchaseFollowup(m?m[2]:(prefix||bare)![1])?.quantity;
  if(!Number.isSafeInteger(quantity))return null;
  const requested=[...new Set((product.match(colours)||[]).map(s=>s.toLowerCase()))];
  if(requested.length>1)return null;

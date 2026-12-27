@@ -44,6 +44,18 @@ export function stockInquiryTarget(text:string):string|null{
   if(!q||q.length>150||/^(?:this|that|these|those|it|them|any|other|others|options?|colou?rs?|designs?|styles?|sizes?|anything|something|hii|hizi|hiyo|hizo|more)(?: ones?)?$/i.test(q)||/\b(?:another|other|more|options|colou?rs|designs|sizes|styles)\b/i.test(q))return null;
   return q;
 }
+// Explicit availability questions can name several independent products.
+export function multipleStockTarget(text:string):string|null{
+  if(/\b(?:delivery|payment|pay|cart|checkout|refund|cancel|remove|instead|except|not)\b/i.test(text))return null;
+  const t=text.trim().replace(/[.!?]+$/,'').replace(/^(?:(?:good )?(?:morning|afternoon|evening)|hi|hello)[,\s]+/i,'');
+  const m=/^(?:i(?:'m| am) interested in|i(?:'m| am) looking for)\s+(.+?)\s+(?:are (?:they|these) available|are they in stock|are available)$/i.exec(t)
+    ||/^(?:do you (?:have|stock|sell)|have you got|mko na|mna|mnazo)\s+(.+?)(?:\s+(?:in stock|available))?$/i.exec(t)
+    ||/^(?:are\s+)?(.+?)\s+(?:available|in stock|ziko stock)$/i.exec(t);
+  if(!m)return null;
+  const q=m[1].replace(/^the\s+/i,'').replace(/\s+(?:are they|are these)$/i,'').trim();
+  const groups=shoppingGroups(q);
+  return q.length<=150&&groups.length>1&&groups.every(g=>g.length>=3&&!/^(?:white|black|cream|beige|brown|grey|gray|gold|silver|red|pink|green|blue|yellow|purple|orange|other|more|options?)$/i.test(g))?q:null;
+}
 // Broaden only to the same named product family, not unrelated categories.
 export function stockAlternativeTarget(query:string){
   return query.replace(/\b(?:white|black|cream|beige|brown|grey|gray|gold|golden|silver|red|pink|green|blue|yellow|purple|orange|ivory|violet|maroon|turquoise|navy)\b/gi,' ').replace(/\s+/g,' ').trim();
@@ -207,11 +219,12 @@ export function browseCandidates(query:string,products:SalesProduct[]){
   return {category,categoryOnly,exact,items:[...exact,...ranked.map(x=>x.p)].filter((p,i,a)=>a.findIndex(x=>x.id===p.id)===i)};
 }
 const catalogueSkuForBrowse=(s:string)=>/\bDBK-[A-Z0-9]+(?:-[A-Z0-9]+)+\b/i.test(s);
-export type BrowseContext={query:string;category:string|null;seen:string[];asked:boolean;photo:boolean;terms?:string[];visualSelection?:{productId:string;variantId:string;expiresAt:number};naturalRequest?:{quantity:number;colour:string|null;swahili:boolean;expiresAt:number;proposedId?:string}};
+export type BrowseContext={query:string;category:string|null;seen:string[];asked:boolean;photo:boolean;portraitCarry?:{expiresAt:number;size?:string};terms?:string[];visualSelection?:{productId:string;variantId:string;expiresAt:number};naturalRequest?:{quantity:number;colour:string|null;swahili:boolean;expiresAt:number;proposedId?:string}};
 export function parseBrowseContext(raw:unknown):BrowseContext|null{
   if(!raw||typeof raw!=='object')return null;
   const v=raw as BrowseContext;
   if(typeof v.query!=='string'||v.query.length>150||!(v.category===null||typeof v.category==='string'&&validCategory(v.category))||!Array.isArray(v.seen)||v.seen.length>20000||!v.seen.every(id=>typeof id==='string'&&id.length<=180)||typeof v.asked!=='boolean'||typeof v.photo!=='boolean'||v.terms!==undefined&&(!Array.isArray(v.terms)||v.terms.length>8||!v.terms.every(t=>typeof t==='string'&&t.length<=150)))return null;
+  if(v.portraitCarry!==undefined&&(!v.portraitCarry||!Number.isSafeInteger(v.portraitCarry.expiresAt)||v.portraitCarry.size!==undefined&&!/^A[0-6]$/.test(v.portraitCarry.size)))return null;
   const selected=v.visualSelection;
   if(selected!==undefined&&(!selected||typeof selected.productId!=='string'||!selected.productId||selected.productId.length>180||typeof selected.variantId!=='string'||!selected.variantId||selected.variantId.length>180||!Number.isSafeInteger(selected.expiresAt)))return null;
   const n=v.naturalRequest;

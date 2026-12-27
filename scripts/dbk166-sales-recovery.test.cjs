@@ -26,6 +26,7 @@ function harness(extra=[],config={}){let catalogue=[...products,...extra];let sy
     if(q.includes('WITH dbk204f_wanted AS')){const lines=JSON.parse(v[0]),id=v[2];if(config.multiConflict||!pending||pending.pending_purchase_product_id!==id||pending.pending_purchase_stage!==v[3]||JSON.stringify(shortlist)!==v[4]||(browseContext===null?null:JSON.stringify(browseContext))!==v[5]||pendingVariant||['quoted','starting','prompt_sent','review_required'].includes(order?.status)||cartRows.some(r=>r.product_id===id)||cartRows.length+lines.length>12)return [];pending=null;cartRows.push(...lines.map(l=>({product_id:id,variant_id:l.variantId,quantity:l.quantity})));return lines.map(l=>({variant_id:l.variantId}));}
     if(q.includes('SET pending_purchase_product_id=NULL')){if(pending&&browseContext&&q.includes("browse_context-'visualSelection'"))delete browseContext.visualSelection;pending=null;return [];}
     if(q.includes('FROM pg_constraint'))return [{ready:!!config.variantAware}];
+    if(q.includes('UPDATE public.dbk36_wa_cart_items c SET variant_id=')){const [vid,w,id,qty]=v;assert.equal(w,wa);const rows=cartRows.filter(r=>r.product_id===id);if(rows.length!==1||rows[0].variant_id||rows[0].quantity!==qty)return [];rows[0].variant_id=vid;return [{quantity:qty}];}
     if(q.includes('WITH expected AS')&&q.includes('removed AS (DELETE')){const expected=JSON.parse(v[0]),id=v[2],qty=v[3],target=v[6],actual=cartRows.filter(r=>r.product_id===id);if(config.correctionConflict||actual.length!==expected.length||!actual.every(r=>expected.some(e=>r.variant_id===e.variantId&&r.quantity===e.quantity))||!actual.some(r=>r.variant_id===target))return [];cartRows=cartRows.filter(r=>r.product_id!==id||r.variant_id===target);cartRows.find(r=>r.product_id===id&&r.variant_id===target).quantity=qty;return actual.map(r=>({variant_id:r.variant_id}));}
     if(q.includes('WITH wanted AS')){if(!pendingVariant)return [];const lines=JSON.parse(v[0]);const id=v[2];pendingVariant=null;cartRows.push(...lines.map(l=>({product_id:id,variant_id:l.variantId,quantity:l.quantity})));return lines.map(l=>({variant_id:l.variantId}));}
     if(q.includes('SET pending_variant_product_id=NULL')){pendingVariant=null;return q.includes('RETURNING wa_id')?[{wa_id:wa}]:[];}
@@ -1009,4 +1010,38 @@ test('DBK204K photo batch remains active and A3 is accepted without payment or s
 }));
 test('DBK204K broad frame enquiry discloses unavailable size separately from available choices',async()=>withAgent(async()=>{
  const available={...frame204K,id:'frame-a6',name:'A6 Imported Frame',stockQuantity:5,price:350};const h=harness([frame204K,available]);const r=await h.say('Do you have frames in stock?');assert.match(r,/A6 Imported Frame/);assert.match(r,/Currently out of stock:[\s\S]*A5 Imported Frame/);assert.equal(h.cart().length,0);
+}));
+
+// DBK204L: Antony's December 24/27 incidents, using independent products.
+const vine204L={id:'vine204l',name:'2.1M Cherry Blossom Vines – Artificial Hanging Décor',slug:'cherry-blossom-vine',price:200,wholesalePrice:150,wholesaleMinQuantity:12,stockQuantity:60,variants:[{id:'pink',label:'Pink cherry blossom vine / pink / 2.1 M',price:200,stockQuantity:20},{id:'white',label:'White cherry blossom vine / white / 2.1 M',price:200,stockQuantity:20},{id:'blue',label:'Blue cherry blossom vine / blue / 2.1 M',price:200,stockQuantity:20}]};
+test('DBK204L mixed availability reports available and missing independently',async()=>withAgent(async()=>{
+ const h=harness([vine204L]);const r=await h.say('Morning I am interested in the cherry Blossom vine and Canadian tree are they available?');
+ assert.match(r,/Yes, cherry blossom vine is available/i);assert.match(r,/couldn’t find Canadian tree/i);assert.match(r,/2.1M Cherry Blossom Vines/);assert.equal(h.cart().length,0);
+}));
+test('DBK204L bare colour and quantity selects the exact option',async()=>withAgent(async()=>{
+ const h=harness([vine204L],{variantAware:true});const r=await h.say('6 blue cherry blossom vine');assert.match(r,/added 6 ×.*Blue cherry blossom vine/i);assert.deepEqual(h.cart(),[{product_id:vine204L.id,quantity:6,variant_id:'blue'}]);assert.equal(h.stats().calls,0);
+}));
+test('DBK204L repairs an orphan with matching explicit quantity and colour',async()=>withAgent(async()=>{
+ const h=harness([vine204L],{variantAware:true});h.setCart([{product_id:vine204L.id,variant_id:'',quantity:6}]);const blocker=await h.say('Place order');assert.match(blocker,/Item 1:.*needs a colour or option/);assert.match(await h.say('6 blue cherry blossom vine'),/Updated your 6 ×.*Blue cherry blossom vine/);assert.deepEqual(h.cart(),[{product_id:vine204L.id,variant_id:'blue',quantity:6}]);assert.match(await h.say('Place order'),/Your order total is KES 1,200/);assert.equal(h.stats().calls,0);
+}));
+test('DBK204L existing duplicate is explicitly removable; delivery survives recovery',async()=>withAgent(async()=>{
+ const h=harness([vine204L],{variantAware:true});h.setCart([{product_id:vine204L.id,variant_id:'',quantity:6},{product_id:vine204L.id,variant_id:'blue',quantity:6}]);h.setContext({location:'Kikuyu',county:'Kiambu'});const r=await h.say('Checkout');assert.match(r,/remove item 1/);assert.match(r,/Your delivery destination is saved/);assert.equal(h.cart().length,2);assert.match(await h.say('remove item 1'),/removed/i);assert.equal(h.cart().length,1);assert.equal(h.context().county,'Kiambu');assert.equal(h.stats().calls,0);
+}));
+test('DBK204L mixed image sequence preserves the portrait size intent',async()=>withAgent(async()=>{
+ const h=harness([portrait204K,vine204L]);await h.say('',{query:null,documentType:'personal_photo'});
+ await h.say('',{query:'cherry blossom vine',documentType:'product'});
+ assert.match(await h.say('A3'),/A3 Personal Portraits.*How many personal portraits/);assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+}));
+test('DBK204L stale variant shape is refreshed before a parent-only write',async()=>withAgent(async()=>{
+ const old=process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED;process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED='YES';
+ try{const stale={...vine204L,variants:false};const h=harness([stale],{live:[...products,vine204L],variantAware:true});await h.say('I want to order cherry blossom vine');const r=await h.say('6');assert.match(r,/available options/);assert.equal(h.cart().length,0);assert.match(await h.say('3'),/added 6 ×.*Blue cherry blossom vine/);assert.equal(h.cart()[0].variant_id,'blue');}finally{if(old===undefined)delete process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED;else process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED=old;}
+}));
+
+test('DBK204L late image acknowledgement retains the selected size and quantity stage',async()=>withAgent(async()=>{
+ const h=harness([portrait204K,vine204L]);await h.say('',{query:null,documentType:'personal_photo'});
+ assert.match(await h.say('A3'),/How many personal portraits/);
+ const ack=await h.say('',{query:null,documentType:'personal_photo'});
+ assert.match(ack,/A3.*selected size is saved/);
+ assert.match(await h.say('4'),/added 4 × A3 Personal Portraits/);
+ assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);
 }));
