@@ -31,12 +31,37 @@ export function wantsSelectedPurchase(text:string):boolean{
 export const DELIVERY_QUESTION='Where should we deliver? Please tell me your town or area and county, e.g. Kikuyu, Kiambu.';
 export const counties='Baringo|Bomet|Bungoma|Busia|Elgeyo Marakwet|Embu|Garissa|Homa Bay|Isiolo|Kajiado|Kakamega|Kericho|Kiambu|Kilifi|Kirinyaga|Kisii|Kisumu|Kitui|Kwale|Laikipia|Lamu|Machakos|Makueni|Mandera|Marsabit|Meru|Migori|Mombasa|Muranga|Nairobi|Nakuru|Nandi|Narok|Nyamira|Nyandarua|Nyeri|Samburu|Siaya|Taita Taveta|Tana River|Tharaka Nithi|Trans Nzoia|Turkana|Uasin Gishu|Vihiga|Wajir|West Pokot'.split('|');
 const key=(v:string)=>norm(v).replace(/'/g,'').replace(/-/g,' ').replace(/\s+/g,' ').trim();
+/** A county-name match alone does not tell us whether the user means an
+ * administrative region or a locality with that name. The customer, not the
+ * model, confirms which meaning applies. */
+export function namedCountyLocation(text:string):{county:string;kind:'bare'|'county'|'locality'}|null{
+  const t=key(text);
+  const countyName=t.replace(/^county of /,'').replace(/ county$/,'');
+  const localityName=t.replace(/^(?:city|town|municipality) of /,'').replace(/ (?:city|town|municipality|cbd|town cent(?:re|er)|city cent(?:re|er))$/,'');
+  const exact=counties.find(c=>key(c)===t);
+  if(exact)return {county:exact,kind:'bare'};
+  const county=counties.find(c=>key(c)===countyName);
+  if(county&&countyName!==t)return {county,kind:'county'};
+  const locality=counties.find(c=>key(c)===localityName);
+  if(locality&&localityName!==t)return {county:locality,kind:'locality'};
+  return null;
+}
+export function specificDeliveryLocation(context:{location:string;county:string;locationKind?:'county'|'locality'|'ambiguous'}):boolean{
+  if(!context.county||context.locationKind==='county'||context.locationKind==='ambiguous')return false;
+  if(context.locationKind==='locality')return true;
+  // Legacy quotes continue to support Nairobi and explicit locality labels,
+  // but a bare county elsewhere still needs the customer's clarification.
+  const named=namedCountyLocation(context.location);
+  return !named||named.kind==='locality'||named.kind==='bare'&&context.county==='Nairobi';
+}
+
 // County headquarters cross-checked against county lists; no guess for Thika.
 const townMap:Record<string,string>={kabarnet:'Baringo',iten:'Elgeyo Marakwet',kerugoya:'Kirinyaga',hola:'Tana River',wundanyi:'Taita Taveta',kathwana:'Tharaka Nithi',lodwar:'Turkana',kapenguria:'West Pokot',maralal:'Samburu',kapsabet:'Nandi',rumuruti:'Laikipia','ol kalou':'Nyandarua',olkalou:'Nyandarua',mbale:'Vihiga',matuu:'Machakos',kithimani:'Machakos',kathiani:'Machakos','nairobi cbd':'Nairobi',chuka:'Tharaka Nithi',chogoria:'Tharaka Nithi',tala:'Machakos',kangundo:'Machakos',ruiru:'Kiambu',kikuyu:'Kiambu',juja:'Kiambu',limuru:'Kiambu',kitengela:'Kajiado',ngong:'Kajiado','ongata rongai':'Kajiado',eldoret:'Uasin Gishu',kitale:'Trans Nzoia',naivasha:'Nakuru',nanyuki:'Laikipia',malindi:'Kilifi',watamu:'Kilifi',voi:'Taita Taveta',diani:'Kwale',mwatate:'Taita Taveta',karatina:'Nyeri',wote:'Makueni',ithanga:'Muranga',migori:'Migori',bondo:'Siaya',maua:'Meru',mwingi:'Kitui'};
 export function knownCounty(location:string):string|undefined{
   const parts=location.split(',').map(x=>x.trim());
   if(parts.length===2){const explicit=counties.find(c=>key(c)===key(parts[1]).replace(/ county$/,'').replace(/^nairobi city$/,'nairobi'));if(!explicit)return undefined;const inferred=knownCounty(parts[0]);return inferred&&inferred!==explicit?undefined:explicit;}
-  const k=key(location).replace(/ county$/,'').replace(/^county of /,'').replace(/^nairobi city$/,'nairobi');
+  const named=namedCountyLocation(location);if(named)return named.county;
+  const k=key(location);
   const direct=counties.find(c=>key(c)===k)||Object.prototype.hasOwnProperty.call(townMap,k)&&townMap[k]||undefined;
   if(direct)return direct;
   // Recognise a verified town/county pair in either order without guessing a conflicting county.

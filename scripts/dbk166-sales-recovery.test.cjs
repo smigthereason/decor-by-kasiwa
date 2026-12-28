@@ -1094,3 +1094,58 @@ test('DBK204M failed pickup validation cannot restore superseded delivery quote'
  assert.match(await h.say('will pick the order from the store'),/No payment has been requested/);assert.equal(h.order().status,'cancelled');assert.equal(h.context(),null);assert.equal(h.stats().calls,0);
  assert.doesNotMatch(await h.say('Checkout'),/6,550/);assert.equal(h.stats().calls,0);
 }));
+
+// DBK204N: occasion-aware social replies and durable locality/county resolution.
+const rates204N='Mombasa = 350 Shillings\nMachakos = 200 Shillings\nKiambu = 150 Shillings\nNakuru = 300 Shillings';
+test('DBK204N festive greetings preserve the pending payment and cart',async()=>withAgent(async()=>{
+ const h=deliveryHarness204M();h.setOrder({...deliveryOrder204M(),status:'prompt_sent'});
+ const before=JSON.stringify(h.order());
+ for(const [message,answer] of [['Merry christmass',/Merry Christmas to you too/],['Heri ya krismasi',/Merry Christmas/],['Happy New Year!',/Happy New Year/],['Eid Mubarak',/Eid Mubarak/]]){
+  assert.match(await h.say(message),answer);
+  assert.equal(JSON.stringify(h.order()),before);assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);
+ }
+}));
+test('DBK204N combined greeting and stock enquiry remains a stock enquiry; model can choose the correct occasion',async()=>withAgent(async()=>{
+ const h=harness([organiser204M],{agentPlan:t=>t==='Hope your festivities are going wonderfully'?action204B('social','','holiday'):null});
+ assert.match(await h.say('Good morning is bathroom organizer still in stock?'),/Yes, we do/);
+ assert.match(await h.say('Hope your festivities are going wonderfully'),/Happy holidays/);assert.equal(h.stats().calls,0);
+}));
+test('DBK204N bare same-name destination resolves once and survives repeated checkout',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ for(const [name,total] of [['Mombasa',370],['Machakos',220],['Nakuru',320]]){
+  const h=harness([],{deliveryKnowledge:rates204N});h.setCart();await h.say('Place order');
+  assert.match(await h.say(name),new RegExp('Got it 😊 Is the delivery to '+name+' town'));
+  assert.equal(h.context().locationKind,'ambiguous');assert.equal(h.context().county,'');assert.equal(h.stats().calls,0);
+  const answer=await h.say('Yes');assert.match(answer,new RegExp('Delivery confirmed.*'+name+'.*Total: KES '+total));
+  assert.equal(h.context().locationKind,'locality');assert.equal(h.order().delivery_county,name);assert.equal(h.order().amount_kes,total);
+  assert.match(await h.say('Checkout'),new RegExp('Total: KES '+total));assert.equal(h.stats().calls,0);assert.equal(h.cart().length,1);
+ }
+})));
+test('DBK204N explicit town/city and county-qualified pairs resolve without repeated county questions',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ for(const [place,county,total] of [['Mombasa City','Mombasa',370],['Machakos Town','Machakos',220],['Nakuru, Nakuru County','Nakuru',320]]){
+  const h=harness([],{deliveryKnowledge:rates204N});h.setCart();await h.say('Place order');
+  assert.match(await h.say(place),new RegExp('Delivery confirmed.*'+county+'.*Total: KES '+total));assert.equal(h.context().locationKind,'locality');
+  assert.equal(h.order().delivery_county,county);assert.equal(h.stats().calls,0);
+ }
+})));
+test('DBK204N county-only answer requests just a town, accepts same-name or known area, and never charges for clarification',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ for(const [region,town,total] of [['Mombasa County','Mombasa',370],['Machakos County','Tala',220],['Mombasa County','Nyali',370]]){
+  const h=harness([],{deliveryKnowledge:rates204N});h.setCart();await h.say('Place order');
+  assert.match(await h.say(region),/Which town or area in .* County/);assert.equal(h.context().locationKind,'county');
+  assert.match(await h.say('Checkout'),/Which town or area in .* County/);
+  const r=await h.say(town);assert.match(r,new RegExp('Delivery confirmed.*'+town+'.*Total: KES '+total));assert.equal(h.stats().calls,0);
+ }
+})));
+test('DBK204N county-only clarification after bare name allows a different area; no stale or unrelated yes can advance it',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ const h=harness([],{deliveryKnowledge:rates204N});h.setCart();await h.say('Place order');const question=await h.say('Machakos');
+ await h.say('Merry Christmas');await h.say('Yes');assert.equal(h.context().county,'');assert.equal(h.stats().calls,0);
+ h.setLast(question);assert.match(await h.say('No'),/Which town or area in Machakos County/);assert.match(await h.say('Tala'),/Delivery confirmed.*Tala, Machakos County.*KES 220/);assert.equal(h.stats().calls,0);
+})));
+test('DBK204N previous county-only carts recover and explicit locality takes precedence over a shortened model proposal',async()=>withAgent(async()=>dbk201Delivery(async()=>{
+ const h=harness([],{deliveryKnowledge:rates204N,agentPlan:t=>t==='Mombasa City'?action204('delivery','','','Mombasa'):null});
+ h.setCart();h.setContext({location:'Mombasa',county:'Mombasa'});
+ assert.match(await h.say('Checkout'),/Which town or area in Mombasa County/);
+ assert.match(await h.say('Mombasa City'),/Delivery options for Mombasa City|Delivery confirmed.*Mombasa City/);
+ assert.equal(h.context().locationKind,'locality');assert.match(await h.say('Checkout'),/Total: KES 370/);
+ assert.match(await h.say('Mombasa'),/Delivery (?:confirmed|options for).*Mombasa/);assert.equal(h.context().locationKind,'locality');assert.equal(h.stats().calls,0);
+ const h2=harness([],{deliveryKnowledge:rates204N});h2.setCart();assert.match(await h2.say('Place order'),/county optional/);assert.match(await h2.say('I want delivery'),/Just send your town or area/);assert.match(await h2.say('Mombasa'),/Got it 😊 Is the delivery to Mombasa town/);
+})));

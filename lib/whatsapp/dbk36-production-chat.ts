@@ -6,7 +6,7 @@ import {neon} from '@neondatabase/serverless';
 import {randomUUID} from 'node:crypto';
 import {getStoreProducts} from '@/sanity/lib/catalog';
 import {promotionCacheKey,configuredBulkPromotion} from '../dbk164-promotion-server';
-import {agentEnabled,planSalesAction,agentVariantChoice,observedLocation,quotedCatalogueProduct,naturalPromptAssent,paymentAcknowledgement,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,socialCategory,unresolvedLocationCorrection,type AgentPlan} from './dbk204-sales-agent';
+import {agentEnabled,planSalesAction,agentVariantChoice,observedLocation,quotedCatalogueProduct,naturalPromptAssent,paymentAcknowledgement,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,socialCategory,socialCategories,unresolvedLocationCorrection,type AgentPlan} from './dbk204-sales-agent';
 import {whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice,wholesaleProductQuantities,type PriceableProduct} from '../product-pricing';
 import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
   confirmProductionPickup,cancelProductionQuote,reviewCustomerPayment,abandonUnidentifiedCheckout,abandonedCustomerPayment,selectProductionPayer,suspendProductionPickup} from '@/lib/db/dbk36-production-payments';
@@ -15,7 +15,7 @@ import {CheckoutValidationError} from './dbk36-stock-check-core';
 import {explicitPaperSizes,relevantProducts,exactCatalogueIdentity,stockCatalogueMatches,catalogueSku,shoppingBudget,budgetProducts,productImage,naturalCommand,contextualRequest,resolveShoppingProduct,selectVariant,purchaseFollowup,type SalesProduct,type SalesVariant} from './dbk155-sales-core';
 import {aiMessageBlocked} from './dbk202-ai-budget';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
-import {checkoutIntent,paymentPromptRepair,deliveryAssent,deliveryRejection,countyFromDeliveryQuestion,deliveryEnquiry,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
+import {checkoutIntent,paymentPromptRepair,deliveryAssent,deliveryRejection,countyFromDeliveryQuestion,deliveryEnquiry,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,namedCountyLocation,specificDeliveryLocation,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
 import {getPublishedKnowledge} from './dbk155-knowledge';
 import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayPayer,deliveryTiming,asksProductionTiming,productionTimingReply} from './dbk178-policy';
 import {namedOrderRequest,namedOrderCandidates,parseDeliveryContext,deliveryMethod,CHECKOUT_CONTEXT_MS} from './dbk167-order-context';
@@ -271,6 +271,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     return reply("Welcome back! What can I help you find today?");
   }
   const localSocial=agent&&!visual?socialCategory(originalText):null;
+  const deliveryQuestion=agent?'Where should we deliver? Just send your town or area. You can include the county if you know it.':DELIVERY_QUESTION;
   // Discard only clearly invalid unconfirmed locations; never discard a verified address.
   const staleSocialLocation=agent&&deliveryContext&&!deliveryContext.county&&!knownCounty(deliveryContext.location)&&['wellbeing','greeting','thanks'].includes(socialCategory('niko '+deliveryContext.location)||socialCategory(deliveryContext.location)||'');
   if(staleSocialLocation){await clearDelivery();deliveryContext=null;console.info('DBK204G_CONTEXT_REPAIR',{reason:'invalid_social_location'});}
@@ -278,7 +279,8 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     await clearDelivery();deliveryContext=null;console.info('DBK204G_CONTEXT_REPAIR',{reason:'customer_correction'});
     return reply('Sorry, I misunderstood. I’ve removed that unconfirmed location. Your cart is unchanged. What would you like to do next?');
   }
-  const socialAnswer=(category:string)=>category==='identity'?reply('Yes, I’m Kasiwa, Decor By Kasiwa’s AI shopping assistant. I can help you shop and place an order.'):category==='thanks'?reply('You’re welcome 😊'):category==='wellbeing'?reply(/\b(?:niko|nko|poa|fiti|safi|salama)\b/i.test(originalText)?'Poa sana 😊':'Glad to hear that 😊'):reply(/\b(?:habari|mambo|sasa|uko)\b/i.test(originalText)?'Poa, asante! Wewe uko aje?':'Hi! How are you?');
+  const occasionReplies:Record<string,string>={christmas:'Merry Christmas to you too! 🎄 Wishing you and your family a wonderful festive season.',new_year:'Happy New Year to you too! 🎉 Wishing you a wonderful year ahead.',easter:'Happy Easter to you too! 🌸',eid:'Eid Mubarak to you too!',holiday:'Happy holidays to you too! 😊',birthday:'Thank you for the lovely birthday wishes! 😊',weekend:'Thank you! Have a lovely weekend too 😊',well_wishes:'Thank you for your kind wishes! 😊'};
+  const socialAnswer=(category:string)=>Object.prototype.hasOwnProperty.call(occasionReplies,category)?reply(occasionReplies[category]):category==='identity'?reply('Yes, I’m Kasiwa, Decor By Kasiwa’s AI shopping assistant. I can help you shop and place an order.'):category==='thanks'?reply('You’re welcome 😊'):category==='wellbeing'?reply(/\b(?:niko|nko|poa|fiti|safi|salama)\b/i.test(originalText)?'Poa sana 😊':'Glad to hear that 😊'):reply(/\b(?:habari|mambo|sasa|uko)\b/i.test(originalText)?'Poa, asante! Wewe uko aje?':'Hi! How are you?');
   if(localSocial&&localSocial!=='thanks')return socialAnswer(localSocial);
   if(agent&&!visual&&!quoted&&awaitingCustomerPhoto(originalText)){console.info('DBK204D_PHOTO_WAIT',{source:'explicit_request'});return reply('Sure, send the photos and I’ll check which products we have.');}
   // DBK204B: interpret natural-language turns before legacy semantic routing.
@@ -304,7 +306,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const dialogue=[...recent.map(r=>({role:'customer',text:String(r.message_text||''),at:String(r.created_at||'')})),...sent.map(r=>({role:'assistant',text:String(r.message_text||''),at:String(r.created_at||'')}))].sort((a,b)=>a.at.localeCompare(b.at)).slice(-20);
       const current=await productionCustomerOrder(waId);
       const guardedAssent=paymentAssent(originalText)&&!!current&&['quoted','starting','prompt_sent','review_required'].includes(String(current.status));
-      if(!guardedAssent&&!(pending?.pending_purchase_stage==='quantity'&&!pv&&purchaseFollowup(originalText)?.kind==='quantity'))agentPlan=await planSalesAction(originalText,{options:snap.fresh?options:[],cart:(await cart(waId,snap.products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingPurchase:pending?{productId:String(pending.pending_purchase_product_id),stage:String(pending.pending_purchase_stage)}:undefined,pendingVariant:pv||directScope&&offered.length?{productId:String(pv?.pending_variant_product_id||activeProduct!.id),quantity:pv?Number(pv.pending_variant_quantity):null,labels:offered.map(v=>v.label),options:offered.map(v=>({id:v.id,label:v.label,stock:v.stockQuantity}))}:undefined,shoppingContext:prior.state?{category:prior.state.category,query:prior.state.query,selectedVariantId:prior.state.visualSelection?.variantId}:undefined,delivery:deliveryContext?{location:deliveryContext.location?'[saved location]':'',county:deliveryContext.county,awaiting:!!deliveryContext.awaitingLocationUntil}:undefined,payment:current?{status:String(current.status),fulfilment:String(current.fulfillment_mode||''),quoteValid:Date.parse(String(current.expires_at))>Date.now(),confirmed:fulfilmentConfirmed(current)}:undefined,previous:String(previous?.message_text||''),dialogue,quoted});
+      if(!guardedAssent&&!(pending?.pending_purchase_stage==='quantity'&&!pv&&purchaseFollowup(originalText)?.kind==='quantity'))agentPlan=await planSalesAction(originalText,{options:snap.fresh?options:[],cart:(await cart(waId,snap.products)).lines.map(l=>({label:l.label,quantity:l.quantity})),pendingPurchase:pending?{productId:String(pending.pending_purchase_product_id),stage:String(pending.pending_purchase_stage)}:undefined,pendingVariant:pv||directScope&&offered.length?{productId:String(pv?.pending_variant_product_id||activeProduct!.id),quantity:pv?Number(pv.pending_variant_quantity):null,labels:offered.map(v=>v.label),options:offered.map(v=>({id:v.id,label:v.label,stock:v.stockQuantity}))}:undefined,shoppingContext:prior.state?{category:prior.state.category,query:prior.state.query,selectedVariantId:prior.state.visualSelection?.variantId}:undefined,delivery:deliveryContext?{location:deliveryContext.location?'[saved location]':'',county:deliveryContext.county,awaiting:!!deliveryContext.awaitingLocationUntil||!!deliveryContext.countyConfirmation,locationKind:deliveryContext.locationKind}:undefined,payment:current?{status:String(current.status),fulfilment:String(current.fulfillment_mode||''),quoteValid:Date.parse(String(current.expires_at))>Date.now(),confirmed:fulfilmentConfirmed(current)}:undefined,previous:String(previous?.message_text||''),dialogue,quoted});
       if((directScope||pv)&&activeProduct&&offered.length&&!quoted){
         const literal=scopedVariantChoice(originalText,activeProduct,offered,pv?Number(pv.pending_variant_quantity):null);
         const unavailable=unavailableVariantAllocation(originalText,currentVariants,offered);
@@ -314,10 +316,11 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       }
       console.info('DBK204B_ROUTE',{source:guardedAssent?'payment_guard':agentPlan?'openai':'safe_fallback',action:agentPlan?.action||(guardedAssent?'guarded_assent':'unavailable')});
       if(agentPlan?.action==='await_photo'&&!quoted&&!/\b(?:pay|mpesa|m-pesa|stk|cancel|remove|refund|don't|do not|dont|send me|send us)\b/i.test(originalText)){console.info('DBK204D_PHOTO_WAIT',{source:'openai'});return reply('Sure, send the photos and I’ll check which products we have.');}
-      if(agentPlan?.action==='social'&&['greeting','wellbeing','thanks','identity'].includes(agentPlan.query)&&!checkoutWords&&!purchaseWords&&!requestedEdits&&!/\b(?:pay|payment|mpesa|stk|delivery|deliver|cart|basket|order|buy|add|remove|clear|cancel|stock|price|bei|options|quantity)\b/i.test(originalText))return socialAnswer(agentPlan.query);
+      if(agentPlan?.action==='social'&&(socialCategories as readonly string[]).includes(agentPlan.query)&&!checkoutWords&&!purchaseWords&&!requestedEdits&&!/\b(?:pay|payment|mpesa|stk|delivery|deliver|cart|basket|order|buy|add|remove|clear|cancel|stock|price|bei|options|quantity)\b/i.test(originalText))return socialAnswer(agentPlan.query);
       // The model's proposal may prepare a quote, never send a payment prompt.
       if(agentPlan?.action==='delivery'&&!quoted&&clearInstruction(originalText)){
-        const found=observedLocation(originalText,agentPlan.location);if(found)text='delivery to '+found;else agentPlan=null;
+        const literal=deliveryLocation(originalText,true);
+        const found=observedLocation(originalText,literal&&knownCounty(literal)?literal:agentPlan.location);if(found)text='delivery to '+found;else agentPlan=null;
       }else if(agentPlan?.action==='checkout'&&!quoted&&clearInstruction(originalText))cmd='CHECKOUT';
       else if(agentPlan?.action==='payment_status'&&!quoted)cmd='PAYMENT STATUS';
       else if(agentPlan?.action==='payment_consent'&&!quoted&&clearInstruction(originalText)&&current?.status==='quoted'&&!fulfilmentConfirmed(current))cmd='CHECKOUT';
@@ -923,7 +926,12 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // The pending stage is stored in Neon, not inferred from a fixed wording.
   // Only assent to the most recent accepted question can confirm the destination.
   const matchingQuestion=pendingFresh&&(lastForLocation===pendingCounty!.prompt||countyFromDeliveryQuestion(lastForLocation,unresolvedTown||'')===pendingCounty!.county);
-  const suggested=matchingQuestion?pendingCounty!.county:legacyCounty;
+  const sameNamePending=!!(agent&&deliveryContext?.locationKind==='ambiguous'&&pendingFresh&&matchingQuestion);
+  const nameReply=namedCountyLocation(originalText);
+  const sameNameChoice=sameNamePending&&!visual&&!basketAction&&!requestedEdits&&!quoted
+    ?(deliveryAssent(originalText)||/^(?:the )?(?:town|city|town centre|city centre|cbd)[.!]*$/i.test(originalText)||nameReply?.county===pendingCounty!.county&&nameReply.kind!=='county'?'locality':deliveryRejection(originalText)||/^(?:the )?county[.!]*$/i.test(originalText)||nameReply?.county===pendingCounty!.county&&nameReply.kind==='county'?'county':null):null;
+  const scopeQuestion=!!(agent&&deliveryContext?.county&&!specificDeliveryLocation(deliveryContext)&&lastForLocation.startsWith('Which town or area in '));
+  const suggested=matchingQuestion&&!sameNamePending?pendingCounty!.county:legacyCounty;
   const countyAnswer=!visual&&unresolvedTown&&!/[?]/.test(text)
     ?text.replace(/^(?:yes|yeah|sure|ndio|ndiyo|sawa)[,\s]+/i,'').trim():'';
   const explicitCounty=countyAnswer&&counties.find(c=>c.toLowerCase()===countyAnswer.toLowerCase().replace(/ county[.!]?$/,'').replace(/[.!]+$/,'').trim());
@@ -931,21 +939,30 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const bareLocation=deliveryLocation(text,true);
   const countyUpdate=/^(?:add|set|change|update)(?: to)?(?: my)?(?: delivery)?(?: location| county)?(?: to)?\s+(.+?)(?: to my delivery location(?: for my order)?)?$/i.exec(text);
   const repeatedCounty=!!deliveryContext&&!!bareLocation&&!!knownCounty(bareLocation)&&counties.includes(knownCounty(bareLocation)!);
-  const currentLocationQuestion=matchingQuestion||!!legacyCounty||lastForLocation===DELIVERY_QUESTION||lastForLocation==='Yes, we deliver. Which town or area are you in?'||lastForLocation==='Ndiyo, tunafanya delivery. Uko town gani?'||lastForLocation.startsWith('I couldn’t identify that town')||lastForLocation.startsWith('Which county is ')||lastForLocation.startsWith('Thanks for clarifying. Which county is ')||lastForLocation.startsWith('Please confirm the town or area and its correct county')||lastForLocation.startsWith('Which county should I use for ')||lastForLocation.endsWith('Please also share your specific town or area and county.')||lastForLocation.startsWith('Your order total is ')||lastForLocation==='Would you prefer store collection or delivery?';
-  const awaitingCounty=(!agent||currentLocationQuestion)&&!!(deliveryContext?.awaitingLocationUntil&&deliveryContext.awaitingLocationUntil>Date.now())||lastForLocation===DELIVERY_QUESTION||lastForLocation.startsWith('I couldn’t identify that town')||lastForLocation.startsWith('Please confirm the town or area and its correct county')||lastForLocation.startsWith('Which county should I use for ')||lastForLocation.endsWith('Please also share your specific town or area and county.')||!!suggested||((lastForLocation.startsWith('Your order total is ')||lastForLocation==='Would you prefer store collection or delivery?')&&!!bareLocation);
-  if(!visual&&!basketAction&&!requestedEdits&&unresolvedTown&&!confirmedCounty&&deliveryAssent(text)&&(!agent||currentLocationQuestion)){
+  const currentLocationQuestion=scopeQuestion||matchingQuestion||!!legacyCounty||(lastForLocation===DELIVERY_QUESTION||lastForLocation===deliveryQuestion)||lastForLocation==='Yes, we deliver. Which town or area are you in?'||lastForLocation==='Ndiyo, tunafanya delivery. Uko town gani?'||lastForLocation.startsWith('I couldn’t identify that town')||lastForLocation.startsWith('Which county is ')||lastForLocation.startsWith('Thanks for clarifying. Which county is ')||lastForLocation.startsWith('Please confirm the town or area and its correct county')||lastForLocation.startsWith('Which county should I use for ')||lastForLocation.endsWith('Please also share your specific town or area and county.')||lastForLocation.startsWith('Your order total is ')||lastForLocation==='Would you prefer store collection or delivery?';
+  const awaitingCounty=scopeQuestion||sameNamePending||(!agent||currentLocationQuestion)&&!!(deliveryContext?.awaitingLocationUntil&&deliveryContext.awaitingLocationUntil>Date.now())||(lastForLocation===DELIVERY_QUESTION||lastForLocation===deliveryQuestion)||lastForLocation.startsWith('I couldn’t identify that town')||lastForLocation.startsWith('Please confirm the town or area and its correct county')||lastForLocation.startsWith('Which county should I use for ')||lastForLocation.endsWith('Please also share your specific town or area and county.')||!!suggested||((lastForLocation.startsWith('Your order total is ')||lastForLocation==='Would you prefer store collection or delivery?')&&!!bareLocation);
+  if(!visual&&!basketAction&&!requestedEdits&&unresolvedTown&&!sameNameChoice&&!confirmedCounty&&deliveryAssent(text)&&(!agent||currentLocationQuestion)){
     // A missing, expired or superseded question is not consent to anything.
     return reply(pendingFresh?pendingCounty!.prompt:`Which county is ${safe(unresolvedTown)} in? I still have your delivery request. No payment has been requested.`);
   }
-  if(!visual&&!basketAction&&!requestedEdits&&unresolvedTown&&deliveryRejection(text)&&(matchingQuestion||legacyCounty)){
+  if(!visual&&!basketAction&&!requestedEdits&&unresolvedTown&&!sameNameChoice&&deliveryRejection(text)&&(matchingQuestion||legacyCounty)){
     deliveryContext={location:unresolvedTown,county:''};
     await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
     return reply(`Thanks for clarifying. Which county is ${safe(unresolvedTown)} in?`);
   }
   const explicitNewLocation=agent&&!quoted&&!visual&&clearInstruction(originalText)&&/^(?:(?:niko|nko)\s+(?:hapa\s+)?|(?:i am|i'm)\s+(?:in|at)\s+|(?:my location|delivery address) is\s+)(.+?)[.!]*$/i.exec(originalText);
   let location=visual||literalStockTarget||agentPlan?.action==='stock'||(!confirmedCounty&&(deliveryAssent(text)||deliveryRejection(text)))?null:confirmedCounty||(explicitNewLocation&&(currentLocationQuestion||knownCounty(explicitNewLocation[1])||agentPlan?.action==='delivery'||/^(?:niko|nko) hapa |^(?:my location|delivery address) is /i.test(originalText))?observedLocation(originalText,explicitNewLocation[1]):null)||(deliveryContext&&countyUpdate&&knownCounty(countyUpdate[1])?countyUpdate[1]:null)||deliveryLocation(text,(awaitingCounty||repeatedCounty)&&!['PICKUP','PAY','CHECKOUT','PAY_PHONE','PAY_OTHER_PHONE'].includes(cmd));
+  if(agent&&location&&deliveryContext?.locationKind==='locality'&&namedCountyLocation(location)?.kind==='bare'&&namedCountyLocation(location)?.county===deliveryContext.county&&namedCountyLocation(deliveryContext.location)?.county===deliveryContext.county)location=deliveryContext.location+', '+deliveryContext.county;
+  if(sameNameChoice)location=sameNameChoice==='locality'?pendingCounty!.county+', '+pendingCounty!.county:pendingCounty!.county+' County';
+  // A locality can be supplied after a county-only answer without repeating
+  // the county. Only bind a literal customer answer, and never override a known conflicting county.
+  if(agent&&location&&!sameNameChoice&&(scopeQuestion||sameNamePending)&&!location.includes(',')&&bareLocation&&location===bareLocation){
+    const supplied=scopeQuestion?deliveryContext!.county:pendingCounty!.county;
+    const identity=namedCountyLocation(location),inferred=knownCounty(location);
+    if((!identity||identity.kind!=='county')&&(!inferred||inferred===supplied))location=location+', '+supplied;
+  }
   if(!visual&&deliveryContext&&/^(?:add to county|change county|update county|set county)[.!]?$/i.test(text))return reply('Which county should I use for '+safe(deliveryContext.location)+'?');
-  if(location&&deliveryContext&&!location.includes(',')&&counties.includes(knownCounty(location)||'')&&(/county$/i.test(location)||counties.some(c=>c.toLowerCase()===location!.toLowerCase()))){
+  if(location&&deliveryContext&&(!agent||!sameNamePending&&!scopeQuestion&&deliveryContext.locationKind!=='ambiguous'&&!!unresolvedTown)&&!location.includes(',')&&counties.includes(knownCounty(location)||'')&&(/county$/i.test(location)||counties.some(c=>c.toLowerCase()===location!.toLowerCase()))){
     const c=knownCounty(location)!;
     if(deliveryContext.location!=='Delivery address pending'&&(!deliveryContext.county||deliveryContext.county===c))location=deliveryContext.location+', '+c;
   }
@@ -978,7 +995,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       const knowledge=await getPublishedKnowledge();
       if(countyDeliveryFee(knowledge.delivery,deliveryContext.county)!==null){
         // The saved county remains intact. Checkout below computes the cart total.
-        deliveryContext={location:deliveryContext.location,county:deliveryContext.county};
+        deliveryContext={location:deliveryContext.location,county:deliveryContext.county,...(deliveryContext.locationKind?{locationKind:deliveryContext.locationKind}:{})};
         await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,staff_review_reason=CASE WHEN staff_review_reason='Delivery quote' THEN NULL ELSE staff_review_reason END,updated_at=now() WHERE wa_id=${waId}`;
         cmd='CHECKOUT';
       }else{await flagReview('Delivery quote');return reply('I don’t have a verified standard delivery rate for that county yet. Our team can check it. No payment has been requested.');}
@@ -991,7 +1008,15 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if(!(method&&cmd==='CHECKOUT')){
       if(!location){
         if(!deliveryContext){deliveryContext={location:'Delivery address pending',county:'',awaitingLocationUntil:Date.now()+CHECKOUT_CONTEXT_MS};await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,updated_at=now() WHERE wa_id=${waId}`;}
-        return reply(DELIVERY_QUESTION);
+        return reply(deliveryQuestion);
+      }
+      const named=agent?namedCountyLocation(location):null;
+      if(named&&(named.kind==='county'||named.kind==='bare'&&named.county!=='Nairobi')){
+        const county=named.county;
+        const prompt=named.kind==='county'?`Which town or area in ${county} County should we deliver to? You can send just the name.`:`Got it 😊 Is the delivery to ${county} town? If it’s another area in the county, just let me know.`;
+        deliveryContext=named.kind==='county'?{location:county,county,locationKind:'county',awaitingLocationUntil:Date.now()+CHECKOUT_CONTEXT_MS}:{location:county,county:'',locationKind:'ambiguous',countyConfirmation:{county,prompt,expiresAt:Date.now()+CHECKOUT_CONTEXT_MS,...(checkoutReference?{checkoutReference}:{})}};
+        await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,updated_at=now() WHERE wa_id=${waId}`;
+        return reply(prompt);
       }
       const county=knownCounty(location);
       if(!county){
@@ -1006,7 +1031,9 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         return reply(prompt);
       }
       const resolvedLocation=location.split(',')[0].trim();
-      deliveryContext={location:resolvedLocation,county,...(deliveryContext?.county===county&&deliveryContext.location.toLowerCase()===resolvedLocation.toLowerCase()&&deliveryContext.method?{method:deliveryContext.method}:{})};
+      const identity=namedCountyLocation(resolvedLocation);
+      const isNamedLocality=agent&&identity?.county===county&&(identity.kind==='locality'||identity.kind==='bare'&&location.includes(','));
+      deliveryContext={location:resolvedLocation,county,...(isNamedLocality?{locationKind:'locality' as const}:{}),...(deliveryContext?.county===county&&deliveryContext.location.toLowerCase()===resolvedLocation.toLowerCase()&&deliveryContext.method?{method:deliveryContext.method}:{})};
       await db`UPDATE public.dbk36_wa_conversations SET delivery_context=${JSON.stringify(deliveryContext)}::jsonb,staff_review_reason=CASE WHEN staff_review_reason='Wholesale enquiry' THEN staff_review_reason WHEN ${!!deliveryContext.method} THEN 'Delivery quote' WHEN staff_review_reason='Delivery quote' THEN NULL ELSE staff_review_reason END,updated_at=now() WHERE wa_id=${waId}`;
       const knowledge=await getPublishedKnowledge();
       const fee=countyDeliveryFee(knowledge.delivery,county);
@@ -1023,13 +1050,13 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         }
       }
       if(referencedDelivery&&!previousProducts.ids.length)await flagReview('Photo and delivery request');
-      const specificLocation=!counties.some(c=>c.toLowerCase()===resolvedLocation.toLowerCase())||county==='Nairobi';
+      const specificLocation=specificDeliveryLocation(deliveryContext);
       // During an active checkout, a confirmed destination selects standard
       // delivery by default. Display the verified fee and combined total in the
       // payment question; never send STK until the customer explicitly agrees.
       if(activeDeliveryCheckout&&!referencedDelivery&&!visual&&!bsuidOnly&&!deliveryContext.method&&specificLocation&&fee!==null&&deliveryPaymentsEnabled()&&!/[?]/.test(text)&&!/\b(?:how much|what is|cost|price|can you|could you|do you|will you|not|instead|rider)\b/i.test(text)){
         cmd='CHECKOUT';
-      }else return reply((referencedDelivery?'Please confirm the products and quantity of each item so our team can prepare the correct order. No items have been added from the photos alone.\n\n':'')+`Delivery options for ${safe(deliveryContext.location)}${deliveryContext.location.toLowerCase()===county.toLowerCase()?'':` (${county} County)`}:\n${rate}\nStore collection — free${county==='Nairobi'?'\nYou can also ask our team for a rider quote.':''} Which would you prefer? ${fee===null?'Our team will need to confirm the delivery rate.':deliveryPaymentsEnabled()?'Choose standard delivery and I’ll confirm your total before payment.':'Standard delivery payment is not yet available in this chat. You can complete delivery checkout on our website.'}${location.toLowerCase()===county.toLowerCase()?' Please also share your specific town or area and county.':''}`);
+      }else return reply((referencedDelivery?'Please confirm the products and quantity of each item so our team can prepare the correct order. No items have been added from the photos alone.\n\n':'')+`Delivery options for ${safe(deliveryContext.location)}${deliveryContext.location.toLowerCase()===county.toLowerCase()?'':` (${county} County)`}:\n${rate}\nStore collection — free${county==='Nairobi'?'\nYou can also ask our team for a rider quote.':''} Which would you prefer? ${fee===null?'Our team will need to confirm the delivery rate.':deliveryPaymentsEnabled()?'Choose standard delivery and I’ll confirm your total before payment.':'Standard delivery payment is not yet available in this chat. You can complete delivery checkout on our website.'}${!specificLocation?' Please also share your specific town or area and county.':''}`);
     }
   }
 
@@ -2229,12 +2256,13 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       if(!bsuidOnly){const o=await productionCustomerOrder(waId);if(o&&['starting','prompt_sent','review_required'].includes(String(o.status)))return paymentStatus();}
       const c=await cart(waId,products),knowledge=await getPublishedKnowledge();
       const fee=deliveryContext.method&&/rider/i.test(deliveryContext.method)?null:countyDeliveryFee(knowledge.delivery,deliveryContext.county);
-      if(!deliveryContext.county)return reply(DELIVERY_QUESTION);
+      if(!deliveryContext.county)return reply(agent&&deliveryContext.locationKind==='ambiguous'&&deliveryContext.countyConfirmation&&deliveryContext.countyConfirmation.expiresAt>Date.now()?deliveryContext.countyConfirmation.prompt:deliveryQuestion);
+      if(agent&&!specificDeliveryLocation(deliveryContext))return reply('Which town or area in '+safe(deliveryContext.county)+' County should we deliver to? You can send just the name.');
       if(fee===null){await flagReview('Delivery quote');return reply(`Our team needs to confirm the delivery cost and final total for ${safe(deliveryContext.location)}. You can still shop or choose collection. No new payment has been requested.`);}
       if(!fresh||!c.entries.length)return reply('Please confirm the products and quantities first. Your delivery destination is saved. No payment has been requested.');
       if(c.invalid)return reply(checkoutCartBlocker(c,products,true));
       if(deliveryPaymentsEnabled()&&!bsuidOnly){
-        if(counties.some(c=>c.toLowerCase()===deliveryContext!.location.toLowerCase())&&deliveryContext.county!=='Nairobi')return reply('Please share your specific town or area in '+safe(deliveryContext.county)+' County first.');
+        if(!specificDeliveryLocation(deliveryContext))return reply('Please share your specific town or area in '+safe(deliveryContext.county)+' County first.');
         if((!agent&&conversation[0]?.staff_review_reason==='Wholesale enquiry'))return reply('Our team needs to confirm the requested wholesale rate first. No payment has been requested.');
         const active=await productionCustomerOrder(waId);
         if(active?.status==='quoted'&&(active.fulfillment_mode!=='delivery'||active.delivery_location!==deliveryContext.location||active.delivery_county!==deliveryContext.county||Number(active.delivery_fee_kes)!==fee||!active.delivery_confirmed_at))await cancelProductionQuote(waId);
@@ -2305,7 +2333,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         cart:c.lines.map(l=>({productId:l.item.id,variantId:l.variantId,quantity:l.quantity,subtotalMinor:l.subtotalMinor})),
         fulfillment:'pickup'});
       if(order.status!=='quoted'){await flagReview('Payment initiation');return reply(`Payment for ${order.reference} is awaiting confirmation. Please do not pay again. Reply PAYMENT STATUS for the latest recorded status. I’ve flagged this for our team.`);}
-      if(cmd!=='PICKUP')return reply(`Your order total is ${money(Number(order.amountKes))} (${order.reference}). Would you like to collect from our store? If you prefer delivery, tell me your town or area and county (e.g. Kikuyu, Kiambu). I’ll calculate the delivery fee and confirm your total before payment.\n\n${cartSummary(c)}`);
+      if(cmd!=='PICKUP')return reply(`Your order total is ${money(Number(order.amountKes))} (${order.reference}). Would you like to collect from our store? If you prefer delivery, ${agent?'just send your town or area (county optional).':'tell me your town or area and county (e.g. Kikuyu, Kiambu).'} I’ll calculate the delivery fee and confirm your total before payment.\n\n${cartSummary(c)}`);
       const o=await confirmProductionPickup(waId,String(order.reference));
       if(!o)return reply('Your cart or quote has changed. Please review your cart and check out again. No payment has been requested.');
       await clearDelivery();
