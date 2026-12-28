@@ -756,7 +756,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   // server-generated payment question, never an AI-generated offer.
   const paymentQuestion=(o:FulfilmentOrder)=>{
     const payer=String(o.payer_phone??waId);
-    const prefix=o.fulfillment_mode==='delivery'?`Delivery confirmed for ${o.reference} to ${safe(String(o.delivery_location))}, ${safe(String(o.delivery_county))} County. Products: ${money(Number(o.amount_kes)-Number(o.delivery_fee_kes))}. Delivery: ${money(Number(o.delivery_fee_kes))}. Total: ${money(Number(o.amount_kes))}.`:`Collection confirmed for ${o.reference}.`;
+    const prefix=o.fulfillment_mode==='delivery'?`Delivery confirmed for ${o.reference} to ${safe(String(o.delivery_location))}, ${safe(String(o.delivery_county))} County. Products: ${money(Number(o.amount_kes)-Number(o.delivery_fee_kes))}. Delivery: ${money(Number(o.delivery_fee_kes))}. Total: ${money(Number(o.amount_kes))}.`:`Collection confirmed for ${o.reference}.`+(agent?' Store collection is free. Total: '+money(Number(o.amount_kes))+'.':'');
     if(agent)return `${prefix} ${o.payer_phone&&payer===waId?'That is your WhatsApp number. ':''}Shall I send an M-Pesa payment prompt for ${money(Number(o.amount_kes))} to ${payer===waId?'your WhatsApp number':displayPayer(payer)}?${payer===waId?'':' Please ensure the phone owner agrees.'}`;
     return payer===waId
       ?`${prefix} Shall I send an M-PESA payment prompt for ${money(Number(o.amount_kes))} to your WhatsApp number? Say “send M-PESA prompt”${process.env.DBK178_ALTERNATE_PAYER_ENABLED==='YES'?' or “use another number”':''}.`
@@ -769,7 +769,10 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     const destination=o.fulfillment_mode==='delivery'?` to ${safe(String(o.delivery_location))}, ${safe(String(o.delivery_county))} County (delivery ${money(Number(o.delivery_fee_kes))})`:' for collection';
     return `For ${o.reference}${destination}, shall I send the M-Pesa prompt for ${money(Number(o.amount_kes))} to ${payer===waId?'your WhatsApp number':displayPayer(payer)} now?${payer===waId?'':' Please confirm the phone owner agrees.'}`;
   };
-  const matchesPaymentQuestion=(last:string,o:FulfilmentOrder)=>last===paymentQuestion(o)||(agent&&last===paymentReminder(o));
+  const matchesPaymentQuestion=(last:string,o:FulfilmentOrder)=>last===paymentQuestion(o)||(agent&&(last===paymentReminder(o)||
+    // In-flight pre-upgrade pickup questions remain valid only for this exact
+    // current reference, amount and payer; no old delivery prompt can match.
+    o.fulfillment_mode!=='delivery'&&last===paymentQuestion(o).replace(' Store collection is free. Total: '+money(Number(o.amount_kes))+'.','')));
   // Misspelt payment words recover the exact server-owned quote question;
   // never interpret a fuzzy match as explicit financial consent.
   if(!visual&&!basketAction&&!bsuidOnly&&cmd!=='PAY'&&paymentPromptRepair(originalText)){
@@ -786,6 +789,33 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     if((!agent&&conversation[0]?.staff_review_reason==='Wholesale enquiry'))return reply('Our team needs to confirm your wholesale rate and quantities first. No payment has been requested.');
     const current=await productionCustomerOrder(waId);
     if(current&&['starting','prompt_sent','review_required'].includes(String(current.status)))return paymentStatus();
+    // A customer changing from delivery to collection must replace the actual
+    // unpaid quote, not merely receive an acknowledgement from the model.
+    if(agent&&(deliveryContext||current?.fulfillment_mode==='delivery')&&!(current?.status==='quoted'&&(current.fulfillment_mode??'pickup')==='pickup'&&Date.parse(String(current.expires_at))>Date.now())){
+      try{
+        if(current?.status==='quoted'&&!await cancelProductionQuote(waId)){
+          return reply('I couldn’t change the earlier quote safely. Please check your payment status before trying again. No new payment has been requested.');
+        }
+        // Once the unpaid quote is cancelled, the old delivery choice must not
+        // reappear even if stock validation prevents the replacement quote.
+        await clearDelivery();deliveryContext=null;
+        const snap=await catalogue();
+        if(!snap.fresh)return reply('I’ve removed the earlier delivery quote. I’ll need to refresh the catalogue before confirming collection. No payment has been requested.');
+        const c=await cart(waId,snap.products);
+        if(c.invalid)return reply('Collection has no delivery fee. '+checkoutCartBlocker(c,snap.products));
+        if(!c.lines.length||c.totalMinor%100!==0||c.totalMinor<100||!Number.isSafeInteger(c.totalMinor))return reply('Collection has no delivery fee. Please confirm the items and quantities in your cart first. No payment has been requested.');
+        const order=await createProductionCheckout({reference:'DBKWA'+randomUUID().replace(/-/g,'').slice(0,7).toUpperCase(),waId,amountKes:c.totalMinor/100,
+          cart:c.lines.map(l=>({productId:l.item.id,variantId:l.variantId,quantity:l.quantity,subtotalMinor:l.subtotalMinor})),fulfillment:'pickup'});
+        if(order.status!=='quoted')return paymentStatus();
+        const confirmed=await confirmProductionPickup(waId,String(order.reference));
+        if(!confirmed)return reply('Your cart or quote has changed. Please review your cart and confirm collection again. No payment has been requested.');
+        await db`UPDATE public.dbk155_wa_shortlists SET pending_purchase_product_id=NULL,pending_purchase_stage=NULL,browse_context=browse_context-'visualSelection' WHERE wa_id=${waId} AND pending_purchase_stage IS NOT NULL`;
+        return reply(paymentQuestion(confirmed));
+      }catch(e){
+        console.warn('DBK204M_PICKUP_REQUOTE',cleanError(e));
+        return reply('I couldn’t verify collection for your current cart. Please review your items and quantities and try collection again. No payment has been requested.');
+      }
+    }
     if(current?.status==='quoted'&&(current.fulfillment_mode??'pickup')==='pickup'&&new Date(String(current.expires_at)).getTime()>Date.now()){
       try{
         const confirmed=await confirmProductionPickup(waId,String(current.reference));
@@ -794,6 +824,12 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
         return reply(paymentQuestion(confirmed));
       }catch(e){console.warn('DBK184C_PICKUP_REVIEW',cleanError(e));return reply('I couldn’t confirm collection safely. Please review your cart and try again. No payment has been requested.');}
     }
+  }
+  // Resume the confirmed collection quote instead of reopening fulfilment.
+  // Continuing is not permission to charge, even after a payment question.
+  if(agent&&!visual&&!bsuidOnly&&!quoted&&!deliveryContext&&(checkoutIntent(originalText,waId)==='CHECKOUT'||/^(?:kuendelea|endelea|tuendelee|continue|proceed)[.!]*$/i.test(originalText))){
+    const o=await productionCustomerOrder(waId);
+    if(o?.status==='quoted'&&(o.fulfillment_mode??'pickup')==='pickup'&&fulfilmentConfirmed(o)&&Date.parse(String(o.expires_at))>Date.now())return reply(paymentQuestion(o));
   }
   if(agent&&!visual&&!bsuidOnly&&paymentAssent(originalText)){
     const o=await productionCustomerOrder(waId),last=await recentPaymentReply();
@@ -1534,7 +1570,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
     // Model can classify unfamiliar stock phrasing; its query must retain literal
     // customer evidence. Explicit names always win over the model proposal.
     const semanticStock=agentPlan?.action==='stock'&&agentPlan.query&&originalText.toLowerCase().includes(agentPlan.query.toLowerCase())&&
-      !/\b(?:pay|payment|mpesa|stk|cart|checkout|delivery|refund|cancel|remove|add|not|don't|dont|instead)\b/i.test(originalText)?cleanProductQuery(agentPlan.query):null;
+      !/\b(?:pay|payment|mpesa|stk|cart|checkout|delivery|refund|cancel|remove|add|not|don't|dont|instead)\b/i.test(originalText)?(stockInquiryTarget(agentPlan.query)||cleanProductQuery(agentPlan.query)):null;
     if((literalStockTarget||semanticStock)&&!portraitQuery&&!listPortraitSizes&&!broadFlowerEnquiry(originalText))return answerNamedStock((literalStockTarget||semanticStock)!);
   }
   if(agent&&!visual&&quoted?.role==='assistant'&&referencedProductInquiry(originalText)){

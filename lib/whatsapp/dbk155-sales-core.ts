@@ -4,7 +4,7 @@ const stop=new Set('hi hello hey kasiwa do you have any is are there some availa
 const normalize=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,' ').trim();
 const stem=(s:string)=>['donuts','doughnut','doughnuts'].includes(s)?'donut':s==='vace'||s==='vaces'?'vase':s==='knotted'?'knot':s.length>4&&s.endsWith('ies')?s.slice(0,-3)+'y':s.length>4&&s.endsWith('s')&&!s.endsWith('ss')?s.slice(0,-1):s;
 // Join dimensions before tokenization so 7mm and 7 mm match, but 7mm and 11mm do not.
-const productAliases=(s:string)=>s.replace(/\b(?:gift[- ]?wrapping paper|gift[- ]?wrap(?:ping)?|wrapping papers?|flower wrapping papers?|bouquet wrapping papers?)\b/gi,'wrappers').replace(/\b(?:trow|thow)\b/gi,'throw').replace(/\bseramic\b/gi,'ceramic').replace(/\bwooven\b/gi,'woven').replace(/\bpampers\s+grass\b/gi,'pampas grass').replace(/\blong cone vase\b/gi,'long corn vase').replace(/\bcushions?\b/gi,'pillow').replace(/\b(?:dummy|faux|fake|display|decorative|decor)\s+books?\b/gi,'decorbook').replace(/\bbooks?\s+(?:for display|for decor|for decoration)\b/gi,'decorbook').replace(/\b(?:wall watch(?:es)?|wall clocks?)\b/gi,'wall clock').replace(/\b(?:flower pots?|plant pots?|planters?)\b/gi,'planter');
+const productAliases=(s:string)=>s.replace(/\borganizers?\b/gi,m=>m.replace(/z/i,'s')).replace(/\b(?:gift[- ]?wrapping paper|gift[- ]?wrap(?:ping)?|wrapping papers?|flower wrapping papers?|bouquet wrapping papers?)\b/gi,'wrappers').replace(/\b(?:trow|thow)\b/gi,'throw').replace(/\bseramic\b/gi,'ceramic').replace(/\bwooven\b/gi,'woven').replace(/\bpampers\s+grass\b/gi,'pampas grass').replace(/\blong cone vase\b/gi,'long corn vase').replace(/\bcushions?\b/gi,'pillow').replace(/\b(?:dummy|faux|fake|display|decorative|decor)\s+books?\b/gi,'decorbook').replace(/\bbooks?\s+(?:for display|for decor|for decoration)\b/gi,'decorbook').replace(/\b(?:wall watch(?:es)?|wall clocks?)\b/gi,'wall clock').replace(/\b(?:flower pots?|plant pots?|planters?)\b/gi,'planter');
 const searchText=(s:string)=>normalize(productAliases(s).replace(/\b(?:[AaBb][0-9]|[AB]\s+[- ]?[0-9]|[AaBb]-[0-9])\b(?![.\d])/g,m=>m.replace(/[^a-z0-9]/gi,'')).toLowerCase().replace(/\bgluesticks?\b/g,m=>m.endsWith('s')?'glue sticks':'glue stick').replace(/\b(\d+(?:\.\d+)?)\s*(mm|cm)\b/g,(_,n,u)=>` ${n.replace('.','point')}${u} `));
 const words=(s:string)=>searchText(s).split(' ').filter(Boolean).map(stem);
 export function catalogueSku(query:string):string|undefined{
@@ -36,7 +36,7 @@ export function exactCatalogueIdentity(query:string,products:SalesProduct[]){
 // No fuzzy/category substitutions, and zero or unknown quantities remain visible.
 export function stockCatalogueMatches(query:string,products:SalesProduct[]):Array<{product:SalesProduct;variant:SalesVariant|null;stock:number|null}>{
   const sku=catalogueSku(query);
-  const terms=[...new Set(words(query).filter(w=>!stop.has(w)))];
+  const terms=[...new Set(words(query).filter(w=>!stop.has(w)||['bathroom','bedroom','living','room'].includes(w)))];
   if(!terms.length)return [];
   const colours=new Set('white black cream beige brown grey gray gold golden silver red pink green blue yellow purple orange ivory violet maroon turquoise navy'.split(' '));
   const requestedColours=terms.filter(w=>colours.has(w));

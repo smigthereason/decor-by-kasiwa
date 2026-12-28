@@ -35,24 +35,28 @@ export function cleanProductQuery(query:string){
 }
 // Extract the named target without discarding colour, size or design. Business
 // enquiries and deictic/quoted questions stay with their dedicated handlers.
+// Strip conversational framing only at the boundaries of availability questions.
+const stockQuestionText=(text:string)=>text.trim().replace(/[.!?]+$/,'').replace(/\bstcok\b/gi,'stock').replace(/\s+/g,' ').replace(/^(?:(?:good )?(?:morning|afternoon|evening)|hi|hello|hey)[,\s]+/i,'').replace(/^(?:please|kindly)\s+/i,'').replace(/,?\s+(?:please|kindly|tafadhali)$/i,'').trim();
+const stockStatusTail= /\s+(?:(?:still|currently)\s+)?(?:in stock|available|ziko stock|iko stock)(?:\s+(?:still|right now|currently|today|at the moment))?$/i;
+const stockName=(text:string)=>text.replace(stockStatusTail,'').replace(/\s+(?:currently|right now|today|at the moment)$/i,'').replace(/^(?:any|some|the)\s+/i,'').replace(/\s+(?:please|tafadhali)$/i,'').trim();
 export function stockInquiryTarget(text:string):string|null{
   if(/\b(?:delivery|deliver|shipping|payment|pay|mpesa|m-pesa|stk|refund|return|order status|cart|basket|checkout|wholesale|discount|price|cost|how much|bei|website|tovuti|shop location|opening hours|staff|human|team|not|don't|dont|except|instead|or|ama|and|na)\b/i.test(text))return null;
-  const t=text.trim().replace(/[.!?]+$/,'').replace(/\bstcok\b/gi,'stock').replace(/\s+/g,' ');
-  const match=/^(?:please )?(?:do you (?:have|stock|sell)|have you got|have you|are there|mko na|mna|mnazo)\s+(.+)$/i.exec(t)||/^(?:is|are)\s+(.+?)\s+(?:in stock|available)(?: (?:right now|currently|today))?$/i.exec(t)||/^(.+?)\s+(?:in stock|available|ziko stock|iko stock)$/i.exec(t);
-  if(!match)return null;
-  const q=cleanProductQuery(match[1].replace(/\s+(?:in stock|available|currently|right now|today|please|tafadhali|stock)\b/gi,' ').replace(/^(?:any|some|the)\s+/i,'').trim());
+  const t=stockQuestionText(text);
+  const match=/^(?:do you (?:still )?(?:have|stock|sell)|have you got|have you|are there|mko na|mna|mnazo)\s+(.+)$/i.exec(t);
+  const status=stockStatusTail.test(t);
+  if(!match&&!status)return null;
+  const q=cleanProductQuery(stockName(match?match[1]:t.replace(/^(?:is|are)\s+/i,'')));
   if(!q||q.length>150||/^(?:this|that|these|those|it|them|any|other|others|options?|colou?rs?|designs?|styles?|sizes?|anything|something|hii|hizi|hiyo|hizo|more)(?: ones?)?$/i.test(q)||/\b(?:another|other|more|options|colou?rs|designs|sizes|styles)\b/i.test(q))return null;
   return q;
 }
 // Explicit availability questions can name several independent products.
 export function multipleStockTarget(text:string):string|null{
   if(/\b(?:delivery|payment|pay|cart|checkout|refund|cancel|remove|instead|except|not)\b/i.test(text))return null;
-  const t=text.trim().replace(/[.!?]+$/,'').replace(/^(?:(?:good )?(?:morning|afternoon|evening)|hi|hello)[,\s]+/i,'');
-  const m=/^(?:i(?:'m| am) interested in|i(?:'m| am) looking for)\s+(.+?)\s+(?:are (?:they|these) available|are they in stock|are available)$/i.exec(t)
-    ||/^(?:do you (?:have|stock|sell)|have you got|mko na|mna|mnazo)\s+(.+?)(?:\s+(?:in stock|available))?$/i.exec(t)
-    ||/^(?:are\s+)?(.+?)\s+(?:available|in stock|ziko stock)$/i.exec(t);
-  if(!m)return null;
-  const q=m[1].replace(/^the\s+/i,'').replace(/\s+(?:are they|are these)$/i,'').trim();
+  const t=stockQuestionText(text);
+  const m=/^(?:i(?:'m| am) interested in|i(?:'m| am) looking for)\s+(.+?)\s+are (?:(?:they|these) )?(?:(?:still|currently) )?(?:available|in stock)$/i.exec(t)
+    ||/^(?:do you (?:still )?(?:have|stock|sell)|have you got|mko na|mna|mnazo)\s+(.+)$/i.exec(t);
+  if(!m&&!stockStatusTail.test(t))return null;
+  const q=stockName(m?m[1]:t.replace(/^are\s+/i,'')).replace(/\s+(?:are they|are these)$/i,'').trim();
   const groups=shoppingGroups(q);
   return q.length<=150&&groups.length>1&&groups.every(g=>g.length>=3&&!/^(?:white|black|cream|beige|brown|grey|gray|gold|silver|red|pink|green|blue|yellow|purple|orange|other|more|options?)$/i.test(g))?q:null;
 }

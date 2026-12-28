@@ -1045,3 +1045,52 @@ test('DBK204L late image acknowledgement retains the selected size and quantity 
  assert.match(await h.say('4'),/added 4 × A3 Personal Portraits/);
  assert.equal(h.cart().length,1);assert.equal(h.stats().calls,0);
 }));
+
+// DBK204M: natural availability requests and fulfilment changes at payment stage.
+const organiser204M={id:'bath-organiser',name:'5 Piece Shower Caddy Bathroom Organiser Set',slug:'bath-organiser',price:1500,stockQuantity:10,variants:false};
+const kitchen204M={id:'kitchen-organiser',name:'Kitchen Organiser',slug:'kitchen-organiser',price:500,stockQuantity:10,variants:false};
+test('DBK204M stock enquiry strips greetings and status words, matches spelling variants',async()=>withAgent(async()=>{
+ const h=harness([organiser204M,kitchen204M]);
+ for(const q of ['Good morning is bathroom organizer still in stock?','is bathroom organizer still in stock?','Hello, is the bathroom organiser currently available?','Do you still have bathroom organizers?','Do you have bathroom organizer in stock right now?','Is bathroom organiser still in stock please?','Do you have bathroom organiser currently?']){
+  const r=await h.say(q);assert.match(r,/Yes, we do/);assert.match(r,/Bathroom Organiser Set/);assert.doesNotMatch(r,/Kitchen Organiser/);
+ }
+ assert.equal(h.cart().length,0);assert.equal(h.stats().calls,0);
+}));
+test('DBK204M unavailable and mixed stock retain product qualifiers',async()=>withAgent(async()=>{
+ const h=harness([{...organiser204M,stockQuantity:0},kitchen204M]);
+ assert.match(await h.say('Good evening, is bathroom organizer still in stock?'),/No, we don’t have bathroom organizer in stock/i);
+ assert.doesNotMatch(await h.say('Is red bathroom organizer still in stock?'),/Yes, we do/);
+ const mixed=await h.say('Hello, are bathroom organiser and kitchen organiser still available?');
+ assert.match(mixed,/bathroom organiser.*(?:out of stock|not in stock)/i);assert.match(mixed,/kitchen organiser is available/i);
+ assert.equal(h.cart().length,0);
+}));
+const pickup204M={id:'pickup-204m',name:'Decorative Vase',slug:'pickup-204m',price:6300,stockQuantity:10,variants:false};
+const deliveryOrder204M=()=>({reference:'DBKWAB0B2713',status:'quoted',amount_kes:6550,expires_at:new Date(Date.now()+600000).toISOString(),fulfillment_mode:'delivery',delivery_location:'chuka',delivery_county:'Tharaka Nithi',delivery_fee_kes:250,delivery_confirmed_at:new Date().toISOString(),payer_phone:'254711111111',cart_snapshot:[{productId:pickup204M.id,variantId:'',quantity:1,subtotalMinor:630000}]});
+function deliveryHarness204M(config={}){const h=harness([pickup204M],config);h.setCart([{product_id:pickup204M.id,variant_id:'',quantity:1}]);h.setContext({location:'chuka',county:'Tharaka Nithi'});h.setOrder(deliveryOrder204M());h.setLast('Delivery confirmed for DBKWAB0B2713 to chuka, Tharaka Nithi County. Products: KES 6,300. Delivery: KES 250. Total: KES 6,550. Shall I send an M-Pesa payment prompt for KES 6,550 to your WhatsApp number?');return h;}
+test('DBK204M changing delivery to pickup replaces the quote and clears the old payer',async()=>withAgent(async()=>{
+ for(const q of ['will pick the order from the store','edit my delivery to pick from store','change delivery to store collection','nitachukua dukani']){
+  const h=deliveryHarness204M();const r=await h.say(q);
+  assert.match(r,/Collection confirmed.*Store collection is free.*Total: KES 6,300/);assert.doesNotMatch(r,/6,550/);assert.notEqual(h.order().reference,'DBKWAB0B2713');assert.equal(h.order().fulfillment_mode,'pickup');assert.equal(h.order().amount_kes,6300);assert.equal(h.order().payer_phone, null);assert.equal(h.context(),null);assert.equal(h.stats().calls,0);assert.equal(h.cart().length,1);
+  assert.match(await h.say('Place order'),/Collection confirmed.*KES 6,300/);assert.equal(h.stats().calls,0);
+ }
+}));
+test('DBK204M switch to pickup protects active payment and rejects non-instructions',async()=>withAgent(async()=>{
+ const h=deliveryHarness204M();h.setOrder({...deliveryOrder204M(),status:'prompt_sent'});
+ assert.match(await h.say('edit my delivery to pick from store'),/(?:payment|M-Pesa prompt).*(?:awaiting|pending|checked|confirmation)/i);assert.equal(h.order().status,'prompt_sent');assert.equal(h.context().county,'Tharaka Nithi');assert.equal(h.stats().calls,0);
+ const h2=deliveryHarness204M();await h2.say('Can I pick the order from the store?');assert.equal(h2.order().fulfillment_mode,'delivery');assert.equal(h2.order().amount_kes,6550);assert.equal(h2.stats().calls,0);
+ const h3=deliveryHarness204M();await h3.say('pick');assert.equal(h3.order().fulfillment_mode,'delivery');assert.equal(h3.stats().calls,0);
+}));
+test('DBK204M alternate payer after collection switch receives only the new amount after consent',async()=>withAgent(async()=>{
+ const old=process.env.DBK178_ALTERNATE_PAYER_ENABLED;process.env.DBK178_ALTERNATE_PAYER_ENABLED='YES';
+ try{const h=deliveryHarness204M();const previous='Delivery confirmed for DBKWAB0B2713 to chuka, Tharaka Nithi County. Products: KES 6,300. Delivery: KES 250. Total: KES 6,550. Shall I send an M-Pesa payment prompt for KES 6,550 to your WhatsApp number?';
+ await h.say('will pick the order from the store');await h.say('Yes',undefined,{role:'assistant',text:previous});assert.equal(h.stats().calls,0);
+ assert.match(await h.say('kuendelea'),/Collection confirmed.*KES 6,300/);assert.equal(h.stats().calls,0);
+ assert.match(await h.say('another number'),/number you want to use/i);
+ assert.match(await h.say('0712345678'),/Collection confirmed.*KES 6,300.*0712345678/);assert.equal(h.stats().calls,0);assert.match(await h.say('Yes'),/requested.*KES 6,300/);assert.equal(h.stats().calls,1);
+ }finally{if(old===undefined)delete process.env.DBK178_ALTERNATE_PAYER_ENABLED;else process.env.DBK178_ALTERNATE_PAYER_ENABLED=old;}
+}));
+test('DBK204M failed pickup validation cannot restore superseded delivery quote',async()=>withAgent(async()=>{
+ const h=deliveryHarness204M({authoritative:{catalogue:[pickup204M],stock:[{...pickup204M,stockQuantity:0}]}});
+ assert.match(await h.say('will pick the order from the store'),/No payment has been requested/);assert.equal(h.order().status,'cancelled');assert.equal(h.context(),null);assert.equal(h.stats().calls,0);
+ assert.doesNotMatch(await h.say('Checkout'),/6,550/);assert.equal(h.stats().calls,0);
+}));
