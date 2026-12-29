@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),ts=require('typescript');
 const root=path.resolve(__dirname,'..');
-function load(file,mocks={}){const t=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2017},reportDiagnostics:true});assert.equal(t.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);const m={exports:{}};new Function('require','module','exports',t.outputText)(id=>Object.hasOwn(mocks,id)?mocks[id]:id.startsWith('.')?load(path.relative(root,path.resolve(root,path.dirname(file),id+'.ts')),mocks):require(id),m,m.exports);return m.exports;}
+function load(file,mocks={}){const t=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2017},reportDiagnostics:true});assert.equal(t.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);const m={exports:{}};new Function('require','module','exports',t.outputText)(id=>Object.hasOwn(mocks,id)?mocks[id]:id.startsWith('.')&&id.endsWith('.mjs')?require(path.resolve(root,path.dirname(file),id)):id.startsWith('.')?load(path.relative(root,path.resolve(root,path.dirname(file),id+'.ts')),mocks):require(id),m,m.exports);return m.exports;}
 const core=load('lib/whatsapp/dbk155-sales-core.ts');
 const photos=load('lib/whatsapp/dbk166-inbound-media.ts',{'server-only':{},'@neondatabase/serverless':{}});
 const products=['A1','A2','A3','A4'].map((size,i)=>({id:size,name:`${size} Picture Frame`,slug:`${size.toLowerCase()}-picture-frame`,price:100,stockQuantity:5,variants:false,imageUrl:`https://cdn.sanity.io/images/project/production/${i}-640x480.avif?auto=format`}));
@@ -28,7 +28,7 @@ test('DBK183G public storefront tool only uses approved ecommerce API and return
  }finally{global.fetch=original;if(old===undefined)delete process.env.DBK183G_PUBLIC_SEARCH_ENABLED;else process.env.DBK183G_PUBLIC_SEARCH_ENABLED=old;}
 });
 test('DBK183G model gets bounded read-only catalogue tools and cannot call cart/payment functions',async()=>{
- const model=load('lib/whatsapp/dbk156-shopping-ai.ts',{'server-only':{},'./dbk155-sales-core':core,'./dbk155-knowledge':{getPublishedKnowledge:async()=>core.defaultKnowledge},'./dbk166-sales-recovery':recovery});
+ const model=load('lib/whatsapp/dbk156-shopping-ai.ts',{'server-only':{},'./dbk155-sales-core':core,'@neondatabase/serverless':{neon:()=>async()=>[]},'./dbk155-knowledge':{getPublishedKnowledgeSnapshot:async()=>({content:core.defaultKnowledge})},'./dbk166-sales-recovery':recovery});
  const original=global.fetch,old=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='mock';let count=0;
  try{global.fetch=async(url,opts)=>{assert.match(url,/api.openai.com/);const body=JSON.parse(opts.body);assert.equal(body.store,false);assert.equal(body.model,'gpt-4.1-mini');assert.deepEqual(body.tools.map(t=>t.name),['search_catalogue','get_product_details','list_catalogue_categories']);if(count++===0){assert.equal(body.parallel_tool_calls,false);return Response.json({output:[{type:'function_call',name:'search_catalogue',call_id:'call_catalogue',arguments:JSON.stringify({query:'A3'})}]});}
  const result=body.input.find(x=>x.type==='function_call_output');assert.equal(result.call_id,'call_catalogue');assert.deepEqual(JSON.parse(result.output).map(x=>x.id),['A3']);assert.equal(body.tool_choice,'auto');return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'search',query:'A3 picture frame',option:0,message:''})}]}]});};
@@ -39,7 +39,7 @@ test('DBK183G model tool results cannot broaden explicit A3 size to A2 even with
 
 
 test('DBK183K catalogue planner may try a second read-only search but cannot request further tools',async()=>{
- const model=load('lib/whatsapp/dbk156-shopping-ai.ts',{'server-only':{},'./dbk155-sales-core':core,'./dbk155-knowledge':{getPublishedKnowledge:async()=>core.defaultKnowledge},'./dbk166-sales-recovery':recovery});
+ const model=load('lib/whatsapp/dbk156-shopping-ai.ts',{'server-only':{},'./dbk155-sales-core':core,'@neondatabase/serverless':{neon:()=>async()=>[]},'./dbk155-knowledge':{getPublishedKnowledgeSnapshot:async()=>({content:core.defaultKnowledge})},'./dbk166-sales-recovery':recovery});
  const original=global.fetch,old=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='mock';let count=0;
  try{global.fetch=async(_url,opts)=>{const body=JSON.parse(opts.body);assert.equal(body.store,false);assert.equal(body.parallel_tool_calls,false);count++;
  if(count===1)return Response.json({output:[{type:'function_call',name:'search_catalogue',call_id:'first',arguments:JSON.stringify({query:'unicorn'})}]});

@@ -16,7 +16,8 @@ import {explicitPaperSizes,relevantProducts,exactCatalogueIdentity,stockCatalogu
 import {aiMessageBlocked} from './dbk202-ai-budget';
 import {planShopping,suggestDeliveryCounty} from './dbk156-shopping-ai';
 import {checkoutIntent,paymentPromptRepair,deliveryAssent,deliveryRejection,countyFromDeliveryQuestion,deliveryEnquiry,wantsCheckout,wantsSelectedPurchase,paymentAssent,deliveryLocation,knownCounty,namedCountyLocation,specificDeliveryLocation,counties,DELIVERY_QUESTION} from './dbk165-checkout-intent';
-import {getPublishedKnowledge} from './dbk155-knowledge';
+import {getPublishedKnowledge,answerKnowledge} from './dbk155-knowledge';
+import {businessInfoIntent} from './dbk204o-business-information';
 import {countyDeliveryFee,payerNumber,alternatePayerRequest,PAYER_INPUT,displayPayer,deliveryTiming,asksProductionTiming,productionTimingReply} from './dbk178-policy';
 import {namedOrderRequest,namedOrderCandidates,parseDeliveryContext,deliveryMethod,CHECKOUT_CONTEXT_MS} from './dbk167-order-context';
 import {cartIntent,cartTarget,cartRemovalPositions,CART_CHOICE,paymentStatusIntent,glueSearchPage} from './dbk176-cart-intent';
@@ -236,6 +237,15 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   const clearDelivery=async()=>{await db`UPDATE public.dbk36_wa_conversations SET delivery_context=NULL,staff_review_reason=CASE WHEN staff_review_reason='Delivery quote' THEN NULL ELSE staff_review_reason END,updated_at=now() WHERE wa_id=${waId} AND delivery_context IS NOT NULL`;};
   let deliveryContext=parseDeliveryContext(conversation[0]?.delivery_context);
   if(conversation[0]?.mode==='human')return reply('A staff member will assist you. Our team can return this conversation to automated shopping.');
+  // Standalone business information never changes a cart, payment, location,
+  // pending product or handover. Route before social and purchase continuity.
+  const businessAnswer=async()=>{
+    const answer=await answerKnowledge(originalText);
+    console.info('DBK204O_BUSINESS_INFO',{source:answer?'approved_knowledge':'unavailable'});
+    return reply(answer||(/\b(?:mko|mnafungua|mmefungua|mmefunga|leo|kesho|wapi|duka)\b/i.test(originalText)?
+      'Samahani, siwezi kuthibitisha taarifa hiyo kwa sasa.':'Sorry, I can’t confirm that information right now.'));
+  };
+  if(agent&&!visual&&!quoted&&businessInfoIntent(originalText))return businessAnswer();
   // Answer informational timing questions even when a location or payment is pending.
   // Do not mutate cart, delivery address, checkout, or staff ownership.
   if(!visual&&asksProductionTiming(originalText)){
@@ -316,6 +326,7 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
       }
       console.info('DBK204B_ROUTE',{source:guardedAssent?'payment_guard':agentPlan?'openai':'safe_fallback',action:agentPlan?.action||(guardedAssent?'guarded_assent':'unavailable')});
       if(agentPlan?.action==='await_photo'&&!quoted&&!/\b(?:pay|mpesa|m-pesa|stk|cancel|remove|refund|don't|do not|dont|send me|send us)\b/i.test(originalText)){console.info('DBK204D_PHOTO_WAIT',{source:'openai'});return reply('Sure, send the photos and I’ll check which products we have.');}
+      if(agentPlan?.action==='business_info'&&!quoted&&!checkoutWords&&!purchaseWords&&!requestedEdits&&!literalStockTarget&&!/\b(?:pay|payment|mpesa|stk|delivery|deliver|cart|basket|refund|cancel|remove|add|edit)\b/i.test(originalText))return businessAnswer();
       if(agentPlan?.action==='social'&&(socialCategories as readonly string[]).includes(agentPlan.query)&&!checkoutWords&&!purchaseWords&&!requestedEdits&&!/\b(?:pay|payment|mpesa|stk|delivery|deliver|cart|basket|order|buy|add|remove|clear|cancel|stock|price|bei|options|quantity)\b/i.test(originalText))return socialAnswer(agentPlan.query);
       // The model's proposal may prepare a quote, never send a payment prompt.
       if(agentPlan?.action==='delivery'&&!quoted&&clearInstruction(originalText)){

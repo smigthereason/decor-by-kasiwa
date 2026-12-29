@@ -13,7 +13,7 @@ export async function POST(req:NextRequest){try{const staff=await getApiStaff(['
    if(typeof content.publishedQuestion!=='string'||!content.publishedQuestion.trim()||content.publishedQuestion.length>400)return out({error:'INVALID_PREVIEW'},400);
    const history=await knowledgeHistory();const latest=history[0];
    if(!latest||!validKnowledge(latest.content))return out({error:'NO_VALID_PUBLISHED_KNOWLEDGE'},409);
-   const answer=await answerKnowledge(content.publishedQuestion,latest.content);return answer?out({answer,version:latest.version}):out({error:'PREVIEW_UNAVAILABLE'},503);
+   const answer=await answerKnowledge(content.publishedQuestion,latest.content,{publishedAt:latest.created_at});return answer?out({answer,version:latest.version}):out({error:'PREVIEW_UNAVAILABLE'},503);
  }
  if(content&&typeof content==='object'&&'previewQuestion' in content&&'draft' in content){
    if(typeof content.previewQuestion!=='string'||!content.previewQuestion.trim()||content.previewQuestion.length>400||!validKnowledge(content.draft))return out({error:'INVALID_PREVIEW'},400);
