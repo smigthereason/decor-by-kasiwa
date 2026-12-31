@@ -17,7 +17,7 @@ import { hasVariants, variantStockTotal } from "@/lib/inventory/stock";
 import { adjustLocationBalance, findLocationBalance, locationOnHand, type LocationBalance } from "@/lib/inventory/location-stock";
 import { serverClient } from "@/sanity/lib/serverClient";
 import { getQuantityUnitPrice } from "@/lib/product-pricing";
-import { configuredBulkPromotion } from "@/lib/dbk164-promotion-server";
+import { getConfiguredBulkPromotion } from "@/lib/dbk205-promotion-server";
 import { createShortOrderNumber } from "@/lib/order-number";
 import { workflowForProducts } from "@/lib/operations/workflow";
 import {
@@ -59,6 +59,7 @@ export type PosDiscountInput = {
 export type PosSaleInput = {
   requestId: string;
   cart: PosCartLine[];
+  expectedSubtotal?: number;
   customerId?: string;
   customerName?: string;
   customerEmail?: string;
@@ -406,12 +407,14 @@ function normalizeCart(cart: PosCartLine[]) {
   return [...merged.values()];
 }
 
-async function buildLines(cart: PosCartLine[], seller: PosSeller, options: { stockAuthority?: "sanity" | "neon" } = {}) {
+async function buildLines(cart: PosCartLine[], seller: PosSeller, options: { stockAuthority?: "sanity" | "neon"; expectedSubtotal?: number } = {}) {
   const normalized = normalizeCart(cart);
   const ids = [...new Set(normalized.map((line) => line.productId))];
   const products = await fetchProducts(ids);
   const byId = new Map(products.map((product) => [product._id, product]));
 
+  const bulkPromotion = await getConfiguredBulkPromotion();
+  const pricingTime = Date.now();
   const lines: PosLine[] = normalized.map((line, index) => {
     const product = byId.get(line.productId);
     if (!product) throw new Error("A POS product could not be found in the live catalogue.");
@@ -458,11 +461,18 @@ async function buildLines(cart: PosCartLine[], seller: PosSeller, options: { sto
       size: line.size || variant?.size,
       variantId: line.variantId || variant?._key,
       quantity: line.quantity,
-      unitPrice: getQuantityUnitPrice({...product, bulkPromotion: configuredBulkPromotion()}, line.quantity, variant?.price),
+      unitPrice: getQuantityUnitPrice({...product, bulkPromotion}, line.quantity, variant?.price, pricingTime),
       unitCost: Math.max(0, Number(product.procurementCost || 0)),
     };
   });
 
+  // Avoid sending a new payment prompt for a basket whose displayed prices
+  // changed between the cashier's confirmation and authoritative validation.
+  if (options.expectedSubtotal !== undefined &&
+      (typeof options.expectedSubtotal !== "number" || !Number.isFinite(options.expectedSubtotal) ||
+       Math.round(options.expectedSubtotal * 100) !== Math.round(lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0) * 100))) {
+    throw new Error("PROMOTION_PRICE_CHANGED");
+  }
   return { lines, products };
 }
 
@@ -952,7 +962,7 @@ export async function createPosManualSale(input: PosSaleInput, seller: PosSeller
   const existing = await fetchPosOrder(reference);
   if (existing && ["paid", "partially_paid"].includes(existing.paymentStatus || "")) return summary(existing);
 
-  const { lines, products } = await buildLines(input.cart, seller);
+  const { lines, products } = await buildLines(input.cart, seller, { expectedSubtotal: input.expectedSubtotal });
   const subtotal = subtotalFor(lines);
   const discount = calculateDiscount(subtotal, input.discount, seller);
   const delivery = deliveryPayable(input);
@@ -1048,7 +1058,7 @@ async function createPendingPaystackOrder(input: PosSaleInput, seller: PosSeller
   const existing = await fetchPosOrder(reference);
   if (existing) return { existing, customer };
 
-  const { lines } = await buildLines(input.cart, seller);
+  const { lines } = await buildLines(input.cart, seller, { expectedSubtotal: input.expectedSubtotal });
   const workflow = await workflowForProducts(lines.map((line) => line.productId));
   const subtotal = subtotalFor(lines);
   const discount = calculateDiscount(subtotal, input.discount, seller);
@@ -1137,7 +1147,7 @@ async function createPendingDarajaOrder(input: PosSaleInput, seller: PosSeller) 
   const existing = await fetchPosOrder(reference);
   if (existing) return { existing, customer };
 
-  const { lines } = await buildLines(input.cart, seller);
+  const { lines } = await buildLines(input.cart, seller, { expectedSubtotal: input.expectedSubtotal });
   const workflow = await workflowForProducts(lines.map((line) => line.productId));
   const subtotal = subtotalFor(lines);
   const discount = calculateDiscount(subtotal, input.discount, seller);
@@ -2189,7 +2199,7 @@ export async function previewDBK58ManualPosSale(input: PosSaleInput, seller: Pos
     throw new Error("Use a synthetic DBK58-TEST- payment reference, a payer name, a positive amount, and cashier confirmation.");
   }
 
-  const { lines } = await buildLines(input.cart, seller); // reads LIVE Sanity; never trusts client prices/stock
+  const { lines } = await buildLines(input.cart, seller, { expectedSubtotal: input.expectedSubtotal }); // reads LIVE Sanity; never trusts client prices/stock
   const subtotal = subtotalFor(lines);
   const discount = calculateDiscount(subtotal, input.discount, seller);
   const delivery = deliveryPayable(input);
@@ -2281,7 +2291,7 @@ export async function prepareDBK62ManualSale(input: PosSaleInput, seller: PosSel
   const delivery = deliveryPayable(input);
   // DBK-127: manual delivery is priced and committed by DBK-56 in the same
   // atomic payment + stock transaction; never mutate stock separately.
-  const {lines} = await buildLines(input.cart,seller,{stockAuthority:"neon"});
+  const {lines} = await buildLines(input.cart,seller,{stockAuthority:"neon",expectedSubtotal:input.expectedSubtotal});
   const subtotal = subtotalFor(lines);
   const discount = calculateDiscount(subtotal,input.discount,seller);
   const total = Math.max(0,subtotal-discount.discountAmount + delivery.deliveryFee);
@@ -2347,7 +2357,7 @@ export async function prepareDBK68MpesaSale(input: PosSaleInput, seller: PosSell
   if (delivery && process.env.DBK175_POS_DIRECT_DELIVERY !== 'YES') {
     throw new Error('Neon Direct M-PESA currently supports in-store POS only');
   }
-  const { lines } = await buildLines(input.cart, seller, { stockAuthority: 'neon' });
+  const { lines } = await buildLines(input.cart, seller, { stockAuthority: 'neon', expectedSubtotal: input.expectedSubtotal });
   const subtotal = subtotalFor(lines);
   const discount = calculateDiscount(subtotal, input.discount, seller);
   const total = subtotal - discount.discountAmount + (delivery?.deliveryMinor ?? 0)/100;

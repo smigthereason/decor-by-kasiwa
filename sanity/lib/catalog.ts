@@ -1,6 +1,6 @@
 import "server-only";
-import { configuredBulkPromotion } from "@/lib/dbk164-promotion-server";
-import { bulkPromotionActive, promotionUnitPrice, bulkPromotionPercent } from "@/lib/product-pricing";
+import { getConfiguredBulkPromotion } from "@/lib/dbk205-promotion-server";
+import { bulkPromotionActive, promotionUnitPrice, bulkPromotionPercent, type BulkPromotion } from "@/lib/product-pricing";
 
 import imageUrlBuilder from "@sanity/image-url";
 
@@ -321,6 +321,7 @@ function saleIsActive(record: SanityProductRecord, now = Date.now()) {
 
 function mapProduct(
   record: SanityProductRecord,
+  bulkPromotion?: BulkPromotion,
 ): StoreProduct {
   const heroImage =
     toImageUrl(
@@ -356,7 +357,6 @@ function mapProduct(
     ? record.salePrice
     : undefined;
   const scheduledSaleActive = saleActive && configuredSale !== undefined;
-  const bulkPromotion = configuredBulkPromotion();
   const individualPrice = scheduledSaleActive ? configuredSale : configuredRetail;
   const effectivePrice = bulkPromotionActive(bulkPromotion)
     ? Math.min(individualPrice, promotionUnitPrice(configuredRetail, bulkPromotionPercent({name: record.name, bulkPromotion}))) : individualPrice;
@@ -554,7 +554,7 @@ const shopLookProjection = `{
   }
 }`;
 
-function mapShopLook(record: SanityShopLookRecord): ShopLook {
+function mapShopLook(record: SanityShopLookRecord, bulkPromotion?: BulkPromotion): ShopLook {
   const products: ShopLookProduct[] = (record.products || [])
     .filter(
       (line): line is NonNullable<typeof line> & { product: SanityProductRecord } =>
@@ -573,7 +573,7 @@ function mapShopLook(record: SanityShopLookRecord): ShopLook {
           ? Math.floor(line.quantity)
           : 1,
       note: line.note?.trim() || undefined,
-      product: mapProduct(line.product),
+      product: mapProduct(line.product, bulkPromotion),
     }));
 
   const firstProductImage = products.find((line) => line.product.heroImage)?.product.heroImage;
@@ -618,7 +618,8 @@ export async function getShopLooks(): Promise<ShopLook[]> {
     { next: { revalidate: 10 } },
   );
 
-  const looks = records.map(mapShopLook).filter((look) => look.products.length > 0);
+  const bulkPromotion = await getConfiguredBulkPromotion();
+  const looks = records.map(record => mapShopLook(record, bulkPromotion)).filter((look) => look.products.length > 0);
   if (!dbk69InventoryEnabled()) return looks;
   const balances = await dbk69AllBalances();
   return looks.map(look => ({...look,products:look.products.map(line => ({
@@ -645,7 +646,7 @@ export async function getShopLookBySlug(slug: string): Promise<ShopLook | null> 
   );
 
   if (!record) return null;
-  const look = mapShopLook(record);
+  const look = mapShopLook(record, await getConfiguredBulkPromotion());
   if (!look.products.length) return null;
   if (!dbk69InventoryEnabled()) return look;
   const balances = await dbk69AllBalances();
@@ -1317,7 +1318,8 @@ export async function getStoreProducts(channel: "ecommerce" | "pos" = "ecommerce
       uncached || channel === "pos" ? { cache: "no-store" } : { next: { revalidate: 10 } },
     );
 
-  const products = records.map(mapProduct);
+  const bulkPromotion = await getConfiguredBulkPromotion();
+  const products = records.map(record => mapProduct(record, bulkPromotion));
   if (dbk69InventoryEnabled()) {
     const rows = await dbk69AllBalances();
     const byProduct = new Map<string,Dbk69Balance[]>();
@@ -1390,10 +1392,11 @@ export async function getStoreProductBySlug(
 
   if (!record) return null;
 
+  const bulkPromotion = await getConfiguredBulkPromotion();
   const product = dbk69InventoryEnabled()
-    ? withNeonCatalogBalance(mapProduct(record),
+    ? withNeonCatalogBalance(mapProduct(record, bulkPromotion),
         (await dbk69AllBalances()).filter(row => row.product_id === record._id))
-    : mapProduct(record);
+    : mapProduct(record, bulkPromotion);
   const pairingIds = (record.pairingIds || []).filter((id) => id && id !== record._id);
   const merchandisedSampleIds = (record.merchandisedSampleIds || []).filter((id) => id && id !== record._id);
   const requestedIds = Array.from(new Set([...pairingIds, ...merchandisedSampleIds]));
@@ -1412,7 +1415,7 @@ export async function getStoreProductBySlug(
     );
     const relatedRows = dbk69InventoryEnabled() ? await dbk69AllBalances() : [];
     const mapped = new Map(curated.map(item => [item._id,
-      dbk69InventoryEnabled() ? withNeonCatalogBalance(mapProduct(item),relatedRows.filter(r=>r.product_id===item._id)) : mapProduct(item)]));
+      dbk69InventoryEnabled() ? withNeonCatalogBalance(mapProduct(item, bulkPromotion),relatedRows.filter(r=>r.product_id===item._id)) : mapProduct(item, bulkPromotion)]));
     product.pairings = pairingIds.map((id) => mapped.get(id)).filter((item): item is StoreProduct => Boolean(item));
     product.merchandisedSamples = merchandisedSampleIds.map((id) => mapped.get(id)).filter((item): item is StoreProduct => Boolean(item));
   }
@@ -1431,6 +1434,7 @@ export async function getRelatedStoreProducts(
     return [];
   }
 
+  const bulkPromotion = await getConfiguredBulkPromotion();
   const records =
     product.categoryId
       ? await client.fetch<
@@ -1462,7 +1466,7 @@ export async function getRelatedStoreProducts(
     records.length >=
     limit
   ) {
-    const mapped = records.slice(0,limit).map(mapProduct);
+    const mapped = records.slice(0,limit).map(record => mapProduct(record, bulkPromotion));
     if (!dbk69InventoryEnabled()) return mapped;
     const balances = await dbk69AllBalances();
     return mapped.map(item => withNeonCatalogBalance(item,balances.filter(r=>r.product_id===item.id)));
@@ -1505,7 +1509,7 @@ export async function getRelatedStoreProducts(
       ) === index,
   );
 
-  const mapped = merged.slice(0,limit).map(mapProduct);
+  const mapped = merged.slice(0,limit).map(record => mapProduct(record, bulkPromotion));
   if (!dbk69InventoryEnabled()) return mapped;
   const balances = await dbk69AllBalances();
   return mapped.map(item => withNeonCatalogBalance(item,balances.filter(r=>r.product_id===item.id)));

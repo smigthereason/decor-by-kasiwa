@@ -58,7 +58,7 @@ test('actual WhatsApp catalogue adapter prices live product variants, leaves cac
  const source=readFileSync(new URL('../lib/whatsapp/dbk36-production-chat.ts',import.meta.url),'utf8');
  const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const m={exports:{}};
- const mocks={'../product-pricing':{whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice},'./dbk155-sales-core':{productImage:()=>undefined},'../dbk164-promotion-server':{promotionCacheKey:()=> 'off'}};
+ const mocks={'../product-pricing':{whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice},'./dbk155-sales-core':{productImage:()=>undefined},'../dbk205-promotion-server':{getPromotionCacheKey:async()=> 'off'}};
  new Function('require','module','exports',compiled)(k=>mocks[k]||{},m,m.exports);
  const sourceProduct={...raw,id:'mirror',name:'Mirror',slug:'mirror',stockQuantity:4,variants:[{id:'gold',title:'Gold',price:5000,stockQuantity:2},{id:'white',title:'White',stockQuantity:2}]};
  const item=m.exports.catalogueItem(sourceProduct);

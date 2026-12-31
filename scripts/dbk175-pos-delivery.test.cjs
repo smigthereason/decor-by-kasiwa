@@ -4,7 +4,7 @@ const root=path.resolve(__dirname,'..');
 function harness(extra={}){
  const modules=new Map();
  const real=new Set(['lib/pos/server.ts','lib/pos/manual-payment.ts','lib/db/dbk68-daraja-core.ts','lib/db/dbk68-daraja-neon.ts','lib/inventory/stock.ts','lib/product-pricing.ts']);
- const mocks={'@/sanity/lib/serverClient':{serverClient:{fetch:async()=>[{_id:'p1',name:'Test product',price:100,available:true,posEnabled:true}]}},'@/lib/dbk164-promotion-server':{configuredBulkPromotion:()=>undefined},...extra};
+ const mocks={'@/sanity/lib/serverClient':{serverClient:{fetch:async()=>[{_id:'p1',name:'Test product',price:100,available:true,posEnabled:true}]}},'@/lib/dbk205-promotion-server':{getConfiguredBulkPromotion:async()=>undefined},...extra};
  function load(file){if(modules.has(file))return modules.get(file).exports;const m={exports:{}};modules.set(file,m);
  const req=id=>id==='server-only'?{}:id.startsWith('node:')?require(id):id in mocks?mocks[id]:id.startsWith('@/')?(real.has(id.slice(2)+'.ts')?load(id.slice(2)+'.ts'):{}):require(id);
  const out=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
@@ -22,3 +22,12 @@ test('delivery is gated, invalid destination and fractional STK totals fail clos
 test('persisted delivery summary rejects inconsistent gross amount and missing address or fee',()=>withEnv('YES',async()=>{const h=harness();const s=await h.load('lib/pos/server.ts').prepareDBK68MpesaSale(delivery,seller);const summary=h.load('lib/db/dbk68-daraja-core.ts').dbk68Summary;for(const invalid of [{...s,totalMinor:18000},{...s,deliveryAddress:undefined},{...s,deliveryMinor:undefined}])assert.throws(()=>summary(row(invalid)),/invalid delivery/);}));
 test('delivery stock shortage is rejected before OAuth, order claim or STK',()=>withEnv('YES',async()=>{let calls=0,auth=0;const h=harness({'@/lib/db/dbk62-pos-cutover':{dbk62CutoverRequested:()=>true,dbk62GetProductionSql:()=>async()=>++calls===1?[]:[{requested_count:'1',missing_count:'1'}]},'@/lib/mpesa/daraja':{prepareDarajaStkPush:async()=>{auth++;throw Error('unexpected auth');}}});await assert.rejects(h.load('lib/db/dbk68-daraja-neon.ts').dbk68CreateSale(delivery,seller),/stock unavailable/);assert.equal(calls,2);assert.equal(auth,0);}));
 test('same request cannot replay with different delivery fee or address',()=>withEnv('YES',async()=>{const s=await harness().load('lib/pos/server.ts').prepareDBK68MpesaSale(delivery,seller);const h=harness({'@/lib/db/dbk62-pos-cutover':{dbk62CutoverRequested:()=>true,dbk62GetProductionSql:()=>async()=>[row(s)]}});const pos=h.load('lib/db/dbk68-daraja-neon.ts');for(const changed of [{...delivery,deliveryFee:30},{...delivery,deliveryAddressLine:'Other address'}])await assert.rejects(pos.dbk68CreateSale(changed,seller),/different cart or customer/);assert.equal((await pos.dbk68CreateSale(delivery,seller)).paymentStatus,'paid');}));
+
+test('DBK205 POS uses the managed all-products rate and refuses a stale displayed subtotal before payment',async()=>{
+ const promotion={percent:20,startsAt:'2000-01-01T00:00:00Z',endsAt:'2099-01-01T00:00:00Z'};
+ const h=harness({'@/lib/dbk205-promotion-server':{getConfiguredBulkPromotion:async()=>promotion}});
+ const pos=h.load('lib/pos/server.ts');
+ const discounted=await pos.prepareDBK68MpesaSale({...input,expectedSubtotal:160},seller);
+ assert.equal(discounted.subtotalMinor,16000);
+ await assert.rejects(pos.prepareDBK68MpesaSale({...input,expectedSubtotal:200},seller),/PROMOTION_PRICE_CHANGED/);
+});

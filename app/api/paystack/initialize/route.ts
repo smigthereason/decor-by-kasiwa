@@ -16,6 +16,7 @@ type InitializeBody = {
   paymentMethod?: string;
   deliveryOptionId?: string;
   customerNote?: string;
+  expectedSubtotal?: number;
 };
 
 export async function POST(request: Request) {
@@ -47,11 +48,15 @@ export async function POST(request: Request) {
       paymentMethod: body.paymentMethod || "Card",
       deliveryOptionId: body.deliveryOptionId,
       customerNote: body.customerNote,
+      expectedSubtotal: body.expectedSubtotal,
       callbackBaseUrl,
     });
 
     return NextResponse.json(result);
   } catch (cause) {
+    if (cause instanceof Error && cause.message === "PROMOTION_PRICE_CHANGED") {
+      return NextResponse.json({ message: "Prices have changed. Refresh your bag and review the new total before paying.", code: "PROMOTION_PRICE_CHANGED" }, { status: 409 });
+    }
     console.error("Paystack initialize failed:", cause);
 
     return NextResponse.json(

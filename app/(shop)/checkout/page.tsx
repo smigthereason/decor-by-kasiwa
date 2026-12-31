@@ -207,6 +207,7 @@ export default function CheckoutPage() {
           paymentMethod,
           deliveryOptionId,
           customerNote: customerNote.trim(),
+          expectedSubtotal: subtotal,
         }),
       });
 

@@ -1,14 +1,16 @@
-export type BulkPromotion = { startsAt: string; endsAt: string; selected20Names?: string[] };
+export type BulkPromotion = { startsAt: string; endsAt: string; selected20Names?: string[]; percent?: number };
 
 // Match the whole approved product name; never match an unrelated partial name.
 export const promotionNameKey = (name: string) => name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-export function bulkPromotionPercent(product: {name?: string; bulkPromotion?: BulkPromotion}): 10 | 20 {
+export function bulkPromotionPercent(product: {name?: string; bulkPromotion?: BulkPromotion}): number {
+  const percent = product.bulkPromotion?.percent;
+  if (typeof percent === "number" && Number.isInteger(percent) && percent >= 1 && percent <= 99) return percent;
   const name = promotionNameKey(product.name || "");
   return name && product.bulkPromotion?.selected20Names?.some(n => promotionNameKey(n) === name) ? 20 : 10;
 }
 
 export function bulkPromotionActive(promotion?: BulkPromotion, now = Date.now()) {
-  if (!promotion) return false;
+  if (!promotion || (promotion.percent !== undefined && (!Number.isInteger(promotion.percent) || promotion.percent < 1 || promotion.percent > 99))) return false;
   const start = Date.parse(promotion.startsAt), end = Date.parse(promotion.endsAt);
   return Number.isFinite(start) && Number.isFinite(end) && start < end && now >= start && now < end;
 }
@@ -19,8 +21,8 @@ export function bulkPromotionUnitPrice(retail: number) {
   return promotionUnitPrice(retail, 10);
 }
 
-export function promotionUnitPrice(retail: number, percent: 10 | 20) {
-  if (!Number.isFinite(retail) || retail <= 0) return retail;
+export function promotionUnitPrice(retail: number, percent: number) {
+  if (!Number.isFinite(retail) || retail <= 0 || !Number.isInteger(percent) || percent < 1 || percent > 99) return retail;
   return Math.min(retail, Math.max(1, Math.round(retail * (100 - percent) / 100)));
 }
 
@@ -80,11 +82,11 @@ export function getRetailUnitPrice(product: PriceableProduct, variantPrice?: num
   return configuredRetail > 0 ? configuredRetail : Number(product.price || 0);
 }
 
-export function getActiveSaleUnitPrice(product: PriceableProduct, variantPrice?: number) {
+export function getActiveSaleUnitPrice(product: PriceableProduct, variantPrice?: number, now = Date.now()) {
   const retailPrice = getRetailUnitPrice(product, variantPrice);
   const salePrice = Number(product.salePrice || 0);
-  const individualPrice = isSaleActive(product) && salePrice > 0 && salePrice < retailPrice ? salePrice : retailPrice;
-  if (!bulkPromotionActive(product.bulkPromotion)) return individualPrice;
+  const individualPrice = isSaleActive(product, now) && salePrice > 0 && salePrice < retailPrice ? salePrice : retailPrice;
+  if (!bulkPromotionActive(product.bulkPromotion, now)) return individualPrice;
   const promotedPrice = promotionUnitPrice(retailPrice, bulkPromotionPercent(product));
   // A fixed parent sale price is not a valid offer for a separately priced variant.
   if (typeof variantPrice === "number" && variantPrice > 0) return promotedPrice;
@@ -157,8 +159,9 @@ export function getQuantityUnitPrice(
   product: PriceableProduct,
   quantity: number,
   variantPrice?: number,
+  now = Date.now(),
 ) {
-  const sellingPrice = getActiveSaleUnitPrice(product, variantPrice);
+  const sellingPrice = getActiveSaleUnitPrice(product, variantPrice, now);
   const tier = getWholesaleTier(product);
 
   if (tier && quantity >= tier.wholesaleMinQuantity) return Math.min(sellingPrice, tier.wholesalePrice);

@@ -5,7 +5,7 @@ import 'server-only';
 import {neon} from '@neondatabase/serverless';
 import {randomUUID} from 'node:crypto';
 import {getStoreProducts} from '@/sanity/lib/catalog';
-import {promotionCacheKey,configuredBulkPromotion} from '../dbk164-promotion-server';
+import {getPromotionCacheKey,getConfiguredBulkPromotion,effectivePromotionEpoch} from '../dbk205-promotion-server';
 import {agentEnabled,planSalesAction,agentVariantChoice,observedLocation,quotedCatalogueProduct,naturalPromptAssent,paymentAcknowledgement,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,socialCategory,socialCategories,unresolvedLocationCorrection,type AgentPlan} from './dbk204-sales-agent';
 import {whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice,wholesaleProductQuantities,type PriceableProduct} from '../product-pricing';
 import {createProductionCheckout,payProductionCheckout,productionCustomerOrder,
@@ -74,7 +74,7 @@ export function catalogueItem(raw:unknown):SaleItem|null{
 }
 export async function refreshProductionCatalogue(){
   if(process.env.DBK36_WA_PROD_CATALOGUE_SYNC_ENABLED!=='YES')throw new Error('CATALOGUE_GATE_OFF');
-  const epoch=promotionCacheKey();
+  const epoch=await getPromotionCacheKey();
   // The cart must advertise stock from the same fulfilment store that validates payment.
   const storeId=process.env.DBK36_WA_STORE_LOCATION_ID;
   const source=await getStoreProducts('ecommerce',undefined,true);
@@ -90,7 +90,7 @@ export async function refreshProductionCatalogue(){
   const seen=new Set<string>();
   if(products.some(p=>{if(seen.has(p.id))return true;seen.add(p.id);return false}))
     throw new Error('CATALOGUE_DUPLICATE_IDS');
-  if(epoch!==promotionCacheKey())throw new Error('PROMOTION_BOUNDARY_RETRY');
+  if(epoch!==await getPromotionCacheKey())throw new Error('PROMOTION_BOUNDARY_RETRY');
   const db=sql();
   const result=await db`INSERT INTO public.dbk36_wa_catalogue_cache(cache_key,products_json,synced_at)
     VALUES('ecommerce',${JSON.stringify(products.map(p=>({...p,promotionEpoch:epoch})))}::jsonb,now())
@@ -116,11 +116,12 @@ async function catalogue():Promise<{products:SaleItem[];fresh:boolean}>{
   let row=(await read())[0];
   if(!row||!Array.isArray(row.products_json))return {products:[],fresh:false};
   const matches=(value:unknown,epoch:string)=>Array.isArray(value)&&value.length>0&&value.every(p=>p&&typeof p==='object'&&(p.promotionEpoch??'off')===epoch);
-  if(!matches(row.products_json,promotionCacheKey())){
-    try{await refreshProductionCatalogue();row=(await read())[0];}
-    catch{console.warn('DBK164_PROMOTION_CACHE_REFRESH_REQUIRED');return {products:[],fresh:false};}
-    if(!row||!matches(row.products_json,promotionCacheKey()))return {products:[],fresh:false};
-  }
+  try{
+    if(!matches(row.products_json,await getPromotionCacheKey())){
+      await refreshProductionCatalogue();row=(await read())[0];
+      if(!row||!matches(row.products_json,await getPromotionCacheKey()))return {products:[],fresh:false};
+    }
+  }catch{console.warn('DBK164_PROMOTION_CACHE_REFRESH_REQUIRED');return {products:[],fresh:false};}
   const age=Date.now()-new Date(String(row.synced_at)).getTime();
   const products=(row.products_json as unknown[]).map(catalogueItem).filter((p):p is SaleItem=>p!==null);
   return {products, fresh:Number.isFinite(age)&&age>=0&&age<=60*60*1000&&products.length>0};
@@ -341,8 +342,9 @@ export async function handleProductionChat(waId:string,rawText:string,visual?:Vi
   }
   // Read-only catalogue/policy lookup before legacy wholesale review.
   if(agent&&!visual&&(asksPromotion(originalText)||agentPlan?.action==='promotion')){
-    const active=promotionCacheKey()!=='off'&&configuredBulkPromotion();
-    return reply(active?'We have an active shop promotion. Which product are you interested in? I’ll check its current price.':'I can check the current price and any available offer for a product. Which one are you interested in?');
+    const promotion=await getConfiguredBulkPromotion().catch(()=>undefined);
+    const active=effectivePromotionEpoch(promotion)!=='off';
+    return reply(active?(promotion?.percent ? `We have ${promotion.percent}% off all products right now. Which product are you interested in? I’ll check its current price.` : 'We have an active shop promotion. Which product are you interested in? I’ll check its current price.'):'I can check the current price and any available offer for a product. Which one are you interested in?');
   }
   // A verified payment notice is the latest conversation context, not an
   // invitation to charge again. Check only actual accepted system notices.

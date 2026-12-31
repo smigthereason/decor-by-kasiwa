@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { signOut, useSession } from "next-auth/react";
+import { useRouter } from "next/navigation";
 import { endTrackedStaffActivitySession } from "@/components/backoffice/StaffActivityTracker";
 
 import type {
@@ -136,6 +137,7 @@ export function CommerceProvider({
 }: {
   children: ReactNode;
 }) {
+  const router = useRouter();
   const {
     data: session,
     status: sessionStatus,
@@ -228,8 +230,12 @@ export function CommerceProvider({
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    let boundaryTimer: number | undefined;
+    let loading = false;
 
-    async function loadCatalogue() {
+    async function loadCatalogue(refreshPage = false) {
+      if (loading || cancelled) return;
+      loading = true;
       try {
         const response = await fetch(
           "/api/catalog",
@@ -266,6 +272,15 @@ export function CommerceProvider({
           );
 
           setCatalogueError(null);
+          if (boundaryTimer !== undefined) window.clearTimeout(boundaryTimer);
+          const promotion = payload.products.find(product => product.bulkPromotion)?.bulkPromotion;
+          const now = Date.now();
+          const boundary = promotion && [Date.parse(promotion.startsAt), Date.parse(promotion.endsAt)]
+            .filter(time => time > now).sort((a, b) => a - b)[0];
+          if (boundary && boundary - now < 2147483000) {
+            boundaryTimer = window.setTimeout(() => void loadCatalogue(true), boundary - now + 250);
+          }
+          if (refreshPage) router.refresh();
         }
       } catch (error) {
         if (cancelled || controller.signal.aborted) return;
@@ -280,19 +295,25 @@ export function CommerceProvider({
           );
         }
       } finally {
+        loading = false;
         if (!cancelled) {
           setCatalogueReady(true);
         }
       }
     }
 
-    loadCatalogue();
-
+    void loadCatalogue();
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void loadCatalogue(true);
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
       cancelled = true;
       controller.abort();
+      if (boundaryTimer !== undefined) window.clearTimeout(boundaryTimer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, []);
+  }, [router]);
 
   /* ---------------------------------------------------------------------- */
   /* Persist browser-only commerce state                                     */

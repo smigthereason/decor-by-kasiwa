@@ -1,14 +1,14 @@
 const test=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs');const path=require('node:path');const ts=require('typescript');
 const root=path.resolve(__dirname,'..');
-function harness(rows,products=[],stores=[]){
+function harness(rows,products=[],stores=[],promotion){
  const calls=[];const modules=new Map();
  const real=new Set(['lib/db/dbk64-online-neon.ts','lib/db/dbk64-online-core.ts','lib/paystack/server.ts','lib/inventory/stock.ts','lib/product-pricing.ts']);
  const mocks={
   '@/lib/db/dbk62-pos-cutover':{dbk62GetProductionSql:()=>async(parts,...args)=>{calls.push({query:parts.join('?'),args});return rows;}},
   '@/sanity/lib/serverClient':{serverClient:{fetch:async(query)=>query.includes('"storeLocation"')?stores:products}},
   '@/lib/stores/main-store':{getMainStore:async()=>({id:'tumaini',name:'Tumaini'})},
-  '@/lib/dbk164-promotion-server':{configuredBulkPromotion:()=>undefined},
+  '@/lib/dbk205-promotion-server':{getConfiguredBulkPromotion:async()=>promotion},
   '@/lib/operations/workflow':{workflowForProducts:()=>{throw Error('STOCK_CHECK_PASSED');}},
  };
  function load(file){if(modules.has(file))return modules.get(file).exports;const m={exports:{}};modules.set(file,m);
@@ -56,4 +56,12 @@ test('DBK174B missing or wrong configured store fails before payment and does no
   const h=harness([row('',4)],[{_id:'p1',name:'Plant',price:100}],stores);
   await assert.rejects(h.load('lib/paystack/server.ts').initializePaystackCheckout(input([{productId:'p1',quantity:1}])),/Configured online fulfilment store is unavailable/);assert.equal(h.calls.length,0);
  }
+}));
+
+test('DBK205 online checkout revalidates the managed discount before order creation',()=>withEnv(async()=>{
+ const promotion={percent:20,startsAt:'2000-01-01T00:00:00Z',endsAt:'2099-01-01T00:00:00Z'};
+ const h=harness([row('',4)],[{_id:'p1',name:'Plant',price:100}],[],promotion);
+ const checkout=h.load('lib/paystack/server.ts').initializePaystackCheckout;
+ await assert.rejects(checkout({...input([{productId:'p1',quantity:1}]),expectedSubtotal:100}),/PROMOTION_PRICE_CHANGED/);
+ await assert.rejects(checkout({...input([{productId:'p1',quantity:1}]),expectedSubtotal:80}),/STOCK_CHECK_PASSED/);
 }));

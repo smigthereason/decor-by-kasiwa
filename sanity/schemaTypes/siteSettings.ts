@@ -9,6 +9,7 @@ export const siteSettings = defineType({
     { name: "home", title: "Home / Shop landing" },
     { name: "delivery", title: "Delivery pricing" },
     { name: "checkout", title: "Checkout" },
+    { name: "promotions", title: "Promotions" },
     { name: "seo", title: "SEO" },
   ],
   fields: [
@@ -104,6 +105,22 @@ export const siteSettings = defineType({
       group: "checkout",
       initialValue: "Add a short order note (optional)",
       validation: (rule) => rule.max(80),
+    }),
+
+    defineField({
+      name: "allProductsPromotion",
+      title: "All products promotion",
+      description: "Managed by authorised Admin Office staff in Promotions. Read-only in Studio.",
+      type: "object",
+      group: "promotions",
+      readOnly: true,
+      fields: [
+        defineField({ name: "enabled", type: "boolean" }),
+        defineField({ name: "percent", type: "number" }),
+        defineField({ name: "startsAt", type: "datetime" }),
+        defineField({ name: "endsAt", type: "datetime" }),
+        defineField({ name: "updatedAt", type: "datetime" }),
+      ],
     }),
 
     defineField({

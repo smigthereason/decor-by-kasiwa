@@ -14,7 +14,7 @@ import { serverClient } from "@/sanity/lib/serverClient";
 import { getMainStore } from "@/lib/stores/main-store";
 import { adjustLocationBalance, findLocationBalance, locationOnHand, type LocationBalance } from "@/lib/inventory/location-stock";
 import { getQuantityUnitPrice } from "@/lib/product-pricing";
-import { configuredBulkPromotion } from "@/lib/dbk164-promotion-server";
+import { getConfiguredBulkPromotion } from "@/lib/dbk205-promotion-server";
 import { getDeliveryZoneById } from "@/lib/shipping-server";
 import { sendOrderConfirmationEmail } from "@/lib/order-email";
 import { createShortOrderNumber } from "@/lib/order-number";
@@ -365,6 +365,8 @@ async function buildAuthoritativeOrderLines(cart: CheckoutCartLine[], mainStoreI
   const neonCheckout = dbk64OnlineRequested();
   const byId = new Map(products.map((product) => [product._id, product]));
 
+  const bulkPromotion = await getConfiguredBulkPromotion();
+  const pricingTime = Date.now();
   const lineItems: PendingOrderLine[] = normalizedCart.map((line, index) => {
     const product = byId.get(line.productId);
 
@@ -434,7 +436,7 @@ async function buildAuthoritativeOrderLines(cart: CheckoutCartLine[], mainStoreI
       size: line.size || variant?.size,
       variantId: line.variantId || variant?._key,
       quantity: line.quantity,
-      unitPrice: getQuantityUnitPrice({...product, bulkPromotion: configuredBulkPromotion()}, line.quantity, variant?.price),
+      unitPrice: getQuantityUnitPrice({...product, bulkPromotion}, line.quantity, variant?.price, pricingTime),
       unitCost: Math.max(0, Number(product.procurementCost || 0)),
     };
   });
@@ -484,6 +486,7 @@ export async function initializePaystackCheckout({
   paymentMethod,
   deliveryOptionId,
   customerNote,
+  expectedSubtotal,
   callbackBaseUrl,
 }: {
   email: string;
@@ -492,6 +495,7 @@ export async function initializePaystackCheckout({
   paymentMethod: string;
   deliveryOptionId?: string;
   customerNote?: string;
+  expectedSubtotal?: number;
   callbackBaseUrl: string;
 }) {
   const normalizedEmail = normalizeEmail(email);
@@ -517,12 +521,17 @@ export async function initializePaystackCheckout({
   }
 
   const { lineItems } = await buildAuthoritativeOrderLines(cart,mainStore.id);
-  const workflow = await workflowForProducts(lineItems.map((line) => line.productId));
 
   const subtotal = lineItems.reduce(
     (sum, line) => sum + line.unitPrice * line.quantity,
     0,
   );
+  if (expectedSubtotal !== undefined &&
+      (typeof expectedSubtotal !== "number" || !Number.isFinite(expectedSubtotal) ||
+       Math.round(expectedSubtotal * 100) !== Math.round(subtotal * 100))) {
+    throw new Error("PROMOTION_PRICE_CHANGED");
+  }
+  const workflow = await workflowForProducts(lineItems.map((line) => line.productId));
   const deliveryOption = await getDeliveryZoneById(deliveryOptionId);
   if (!deliveryOption) {
     throw new Error("Select a valid shipping / delivery option before payment.");

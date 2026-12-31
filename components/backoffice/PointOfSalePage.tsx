@@ -225,6 +225,16 @@ export default function PointOfSalePage() {
   }, [loadProducts, saleStoreId]);
 
   useEffect(() => {
+    const promotion = products.find(product => product.bulkPromotion)?.bulkPromotion;
+    if (!promotion || !saleStoreId) return;
+    const now = Date.now();
+    const boundary = [Date.parse(promotion.startsAt), Date.parse(promotion.endsAt)].filter(time => time > now).sort((a,b) => a-b)[0];
+    if (!boundary || boundary - now > 2147483000) return;
+    const timer = window.setTimeout(() => void loadProducts(saleStoreId, true, storeRequestController.current?.signal), boundary - now + 250);
+    return () => window.clearTimeout(timer);
+  }, [products, saleStoreId, loadProducts]);
+
+  useEffect(() => {
     const term = customerSearch.trim();
     if (term.length < 2) {
       setCustomerMatches([]);
@@ -365,6 +375,23 @@ export default function PointOfSalePage() {
     });
   }, [products, search]);
 
+  useEffect(() => {
+    if (processing || paymentReference || !products.length || catalogStoreId !== saleStoreId) return;
+    setCart(current => {
+      let changed = false;
+      const repriced = current.map(line => {
+        const product = products.find(item => item.id === line.productId);
+        const variant = product?.variants?.find(item => item.id === line.variantId);
+        if (!product || (line.variantId && !variant)) return line;
+        const unitPrice = getQuantityUnitPrice(product, line.quantity, variant?.price);
+        if (unitPrice === line.unitPrice) return line;
+        changed = true;
+        return { ...line, unitPrice };
+      });
+      return changed ? repriced : current;
+    });
+  }, [products, processing, paymentReference, catalogStoreId, saleStoreId]);
+
   const subtotal = cart.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
   const discountNumeric = Math.max(0, Number(discountValue || 0));
   const discountAmount = canDiscount
@@ -388,6 +415,7 @@ export default function PointOfSalePage() {
   useEffect(() => {
     setManualPartialPaymentConfirmed(false);
     setManualOverpaymentConfirmed(false);
+    setManualPaymentConfirmed(false);
   }, [totalCents, manualAmountReceived, manualPaymentReference]);
   const units = cart.reduce((sum, line) => sum + line.quantity, 0);
   const cartStockIssue = catalogStoreId === saleStoreId && saleStoreId
@@ -596,6 +624,7 @@ export default function PointOfSalePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           requestId,
+          expectedSubtotal: subtotal,
           paymentMethod,
           storeLocationId: saleStoreId,
           deliveryLocation: deliveryEnabled ? deliveryLocation.trim() : undefined,
@@ -633,6 +662,10 @@ export default function PointOfSalePage() {
           payload?.code === "NEON_CUTOVER_NOT_ACTIVE" || payload?.code === "NEON_CUTOVER_NOT_READY";
         if (!payload || (response.status >= 500 && payload.retryable !== true && !knownPrewriteFailure)) {
           throw new Error(`POS sale outcome could not be confirmed (HTTP ${response.status}). Check Sales History and the original payment before retrying. Do not request another payment. Request ID: ${requestId}`);
+        }
+        if (payload.code === "PROMOTION_PRICE_CHANGED") {
+          void loadProducts(saleStoreId, true, storeRequestController.current?.signal);
+          setManualPaymentConfirmed(false);
         }
         throw new Error(payload.message || "POS sale failed.");
       }

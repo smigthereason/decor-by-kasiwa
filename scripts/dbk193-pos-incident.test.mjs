@@ -46,7 +46,7 @@ test('production manual sale builder requires approval and accepts confirmed exc
  const real=new Set(['lib/pos/server.ts','lib/pos/manual-payment.ts','lib/product-pricing.ts','lib/inventory/stock.ts']);
  const client={fetch:async(query)=>query.includes('paymentTransaction')?null:[{_id:'p1',name:'Fixture pillow',price:629.95,available:true,posEnabled:true}]};
  function load(file){if(cache.has(file))return cache.get(file).exports;const mod={exports:{}};cache.set(file,mod);
-  const req=id=>id==='server-only'?{}:id.startsWith('node:')?require(id):id==='@/sanity/lib/serverClient'?{serverClient:client}:id==='@/lib/dbk164-promotion-server'?{configuredBulkPromotion:()=>undefined}:id.startsWith('@/')?(real.has(id.slice(2)+'.ts')?load(id.slice(2)+'.ts'):{}):require(id);
+  const req=id=>id==='server-only'?{}:id.startsWith('node:')?require(id):id==='@/sanity/lib/serverClient'?{serverClient:client}:id==='@/lib/dbk205-promotion-server'?{getConfiguredBulkPromotion:async()=>undefined}:id.startsWith('@/')?(real.has(id.slice(2)+'.ts')?load(id.slice(2)+'.ts'):{}):require(id);
   const out=ts.transpileModule(read(file),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
   new Function('require','module','exports',out.outputText)(req,mod,mod.exports);return mod.exports;
  }

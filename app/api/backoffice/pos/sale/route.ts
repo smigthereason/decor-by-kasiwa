@@ -119,6 +119,9 @@ export async function POST(request: Request) {
     // A generic 500 causes cashiers to retry a real payment with a new ID.
     // Surface a reconciliation instruction rather than suggesting a new sale.
     const detail = cause instanceof Error ? cause.message : "";
+    if (detail === "PROMOTION_PRICE_CHANGED") {
+      return NextResponse.json({ code: "PROMOTION_PRICE_CHANGED", retryable: true, message: "Prices have changed. Review the refreshed basket before confirming payment again. No new payment was initiated." }, { status: 409, headers: { "Cache-Control": "private, no-store" } });
+    }
     if (detail === 'DARAJA_AUTH_NOT_READY_NO_STK') {
       return NextResponse.json({code:'DARAJA_AUTH_NOT_READY_NO_STK',retryable:true,message:'M-PESA is temporarily unavailable. No new STK prompt was sent. Wait before retrying this same sale.'},{status:503,headers:{'Cache-Control':'private, no-store'}});
     }
