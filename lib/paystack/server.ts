@@ -593,7 +593,7 @@ export async function initializePaystackCheckout({
         finish: line.finish, size: line.size,
       })),
     };
-    await dbk64CreatePending(snapshot);
+    const persistedOrderNumber = await dbk64CreatePending(snapshot);
     const cleanBase = callbackBaseUrl.replace(/\/+$/, "");
     try {
       const provider = await paystackRequest<PaystackInitializeResponse>(
@@ -604,7 +604,7 @@ export async function initializePaystackCheckout({
             currency: CURRENCY, reference,
             callback_url: `${cleanBase}/checkout/success`,
             channels: [paymentChannel],
-            metadata: JSON.stringify({ order_number: orderNumber,
+            metadata: JSON.stringify({ order_number: persistedOrderNumber,
               customer_name: deliveryAddress.fullName,
               customer_phone: deliveryAddress.phone,
               cancel_action: `${cleanBase}/checkout?payment=cancelled` }),
@@ -615,7 +615,7 @@ export async function initializePaystackCheckout({
           provider.data.reference !== reference) {
         throw new Error("Paystack returned an invalid checkout authorization");
       }
-      return { authorizationUrl: provider.data.authorization_url, reference, orderNumber, total };
+      return { authorizationUrl: provider.data.authorization_url, reference, orderNumber: persistedOrderNumber, total };
     } catch (cause) {
       try { await dbk64MarkInitFailed(reference); }
       catch (markError) { console.error("DBK-64 pending checkout requires reconciliation", markError); }

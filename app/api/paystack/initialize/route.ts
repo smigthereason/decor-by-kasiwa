@@ -1,5 +1,6 @@
 import { dbk109MaintenanceDecision, dbk109FreezeMessage } from '@/lib/db/dbk109-maintenance';
 import { NextResponse } from "next/server";
+import { OnlineOrderNumberUnavailableError } from "@/lib/db/dbk64-online-neon";
 
 import {
   initializePaystackCheckout,
@@ -54,6 +55,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json(result);
   } catch (cause) {
+    if (cause instanceof OnlineOrderNumberUnavailableError) {
+      return NextResponse.json({ message: cause.message, code: "ONLINE_ORDER_NUMBER_UNAVAILABLE" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
+    }
     if (cause instanceof Error && cause.message === "PROMOTION_PRICE_CHANGED") {
       return NextResponse.json({ message: "Prices have changed. Refresh your bag and review the new total before paying.", code: "PROMOTION_PRICE_CHANGED" }, { status: 409 });
     }
