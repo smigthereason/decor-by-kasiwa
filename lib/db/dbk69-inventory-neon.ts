@@ -29,6 +29,27 @@ export async function dbk69AllBalances(): Promise<Dbk69Balance[]> {
   return rows as unknown as Dbk69Balance[];
 }
 
+/** Read all locations and variant rows for the requested products only.
+ * Do not filter to the selected location or omit quarantine rows: the existing
+ * overlay validates variant integrity across the entire product.
+ * A missing requested product still fails closed in dbk69OverlayStock.
+ */
+export async function dbk69BalancesForProducts(productIds: readonly string[]): Promise<Dbk69Balance[]> {
+  if (!dbk69InventoryEnabled()) throw new Error('Neon inventory read switch disabled');
+  requirePinnedInventoryDatabase();
+  const ids = [...new Set(productIds)];
+  if (ids.some(id => typeof id !== 'string' || !id.trim())) throw new Error('Invalid Neon stock product ID');
+  if (!ids.length) return [];
+  const rows = await getNeonSql()`
+    SELECT product_id,variant_id,location_id,on_hand,incoming
+    FROM public.dbk51_stock_balances
+    WHERE product_id = ANY(${ids}::text[])
+    ORDER BY product_id,variant_id,location_id LIMIT 200001
+  `;
+  if (rows.length > 200000) throw new Error('Neon stock exceeds safe read limit');
+  return rows as unknown as Dbk69Balance[];
+}
+
 export async function dbk69ProductBalances(productId:string): Promise<Dbk69Balance[]> {
   if (!dbk69InventoryEnabled()) throw new Error('Neon inventory read switch disabled');
   requirePinnedInventoryDatabase();

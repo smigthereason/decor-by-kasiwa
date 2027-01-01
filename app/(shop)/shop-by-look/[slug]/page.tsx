@@ -7,7 +7,7 @@ import { ArrowLeft, Layers3 } from "lucide-react";
 import ProductCard from "@/components/root/shop/ProductCard";
 import ShopLookAddToCart from "@/components/root/shop/ShopLookAddToCart";
 import { formatMoney } from "@/lib/money";
-import { getShopLookBySlug } from "@/sanity/lib/catalog";
+import { getShopLookBySlug, getShopLookMetadataBySlug } from "@/sanity/lib/catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +17,7 @@ type PageProps = {
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { slug } = await params;
-  const look = await getShopLookBySlug(slug);
+  const look = await getShopLookMetadataBySlug(slug);
 
   if (!look) {
     return { title: "Look not found" };

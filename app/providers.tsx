@@ -5,7 +5,6 @@ import {
 } from "next-auth/react";
 
 import ButtonPressFeedback from "@/components/root/ButtonPressFeedback";
-import CommerceProvider from "@/components/root/commerce/CommerceProvider";
 
 export default function Providers({
   children,
@@ -14,10 +13,8 @@ export default function Providers({
 }) {
   return (
     <SessionProvider>
-      <CommerceProvider>
-        <ButtonPressFeedback />
-        {children}
-      </CommerceProvider>
+      <ButtonPressFeedback />
+      {children}
     </SessionProvider>
   );
 }

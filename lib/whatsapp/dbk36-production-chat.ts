@@ -4,7 +4,7 @@ import {scopedVariantChoice,currentShoppingDialogue,unavailableVariantAllocation
 import 'server-only';
 import {neon} from '@neondatabase/serverless';
 import {randomUUID} from 'node:crypto';
-import {getStoreProducts} from '@/sanity/lib/catalog';
+import {getStoreProducts,type CatalogueReadContext} from '@/sanity/lib/catalog';
 import {getPromotionCacheKey,getConfiguredBulkPromotion,effectivePromotionEpoch} from '../dbk205-promotion-server';
 import {agentEnabled,planSalesAction,agentVariantChoice,observedLocation,quotedCatalogueProduct,naturalPromptAssent,paymentAcknowledgement,promptReceived,clearInstruction,asksPromotion,trustedProductSlug,socialCategory,socialCategories,unresolvedLocationCorrection,type AgentPlan} from './dbk204-sales-agent';
 import {whatsappPromotionPrice,getWholesaleTier,whatsappQuantityUnitPrice,wholesaleProductQuantities,type PriceableProduct} from '../product-pricing';
@@ -77,8 +77,9 @@ export async function refreshProductionCatalogue(){
   const epoch=await getPromotionCacheKey();
   // The cart must advertise stock from the same fulfilment store that validates payment.
   const storeId=process.env.DBK36_WA_STORE_LOCATION_ID;
-  const source=await getStoreProducts('ecommerce',undefined,true);
-  const stock=storeId?await getStoreProducts('pos',storeId):null;
+  const snapshot:CatalogueReadContext={};
+  const source=await getStoreProducts('ecommerce',undefined,true,snapshot);
+  const stock=storeId?await getStoreProducts('pos',storeId,false,snapshot):null;
   const byStock=new Map((stock||[]).map(p=>[p.id,p]));
   if(stock&&(!stock.length||!source.length))throw new Error('EMPTY_STOCK_SOURCE_KEEP_CURRENT_CACHE');
   const scoped=stock?source.map(p=>{const local=byStock.get(p.id);return {...p,
@@ -92,9 +93,13 @@ export async function refreshProductionCatalogue(){
     throw new Error('CATALOGUE_DUPLICATE_IDS');
   if(epoch!==await getPromotionCacheKey())throw new Error('PROMOTION_BOUNDARY_RETRY');
   const db=sql();
-  const result=await db`INSERT INTO public.dbk36_wa_catalogue_cache(cache_key,products_json,synced_at)
+  // Heartbeat freshness is required by catalogue(); retain identical JSONB rather
+  // than replacing a potentially large payload on every scheduled refresh.
+  const result=await db`INSERT INTO public.dbk36_wa_catalogue_cache AS current_cache(cache_key,products_json,synced_at)
     VALUES('ecommerce',${JSON.stringify(products.map(p=>({...p,promotionEpoch:epoch})))}::jsonb,now())
-    ON CONFLICT(cache_key) DO UPDATE SET products_json=excluded.products_json,synced_at=excluded.synced_at
+    ON CONFLICT(cache_key) DO UPDATE SET products_json=CASE
+      WHEN current_cache.products_json IS DISTINCT FROM excluded.products_json THEN excluded.products_json
+      ELSE current_cache.products_json END,synced_at=excluded.synced_at
     RETURNING synced_at`;
   console.info('DBK156_CATALOGUE_REFRESH',{count:products.length,withImages:products.filter(p=>p.imageUrl).length});
   console.info('DBK204J_MERCHANDISING_REFRESH',{configuredProducts:products.filter(p=>p.pairingIds?.length||p.merchandisedSampleIds?.length).length,configuredReferences:products.reduce((n,p)=>n+new Set([...(p.pairingIds||[]),...(p.merchandisedSampleIds||[])]).size,0)});

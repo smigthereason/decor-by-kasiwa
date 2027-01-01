@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import ProductDetailClient from "@/components/root/shop/ProductDetailClient";
 import { isProductSoldOut } from "@/lib/catalogue";
 import { getSiteUrl, SITE_NAME } from "@/lib/site";
-import { getRelatedStoreProducts, getStoreProductBySlug } from "@/sanity/lib/catalog";
+import { getRelatedStoreProducts, getStoreProductBySlug, getStoreProductMetadataBySlug } from "@/sanity/lib/catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +14,7 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const product = await getStoreProductBySlug(slug);
+  const product = await getStoreProductMetadataBySlug(slug);
 
   if (!product) {
     return {
